@@ -15,7 +15,7 @@ from project_genesis_v2.comparison import (MODELS, classification_metrics, compa
                                           fit_majority, momentum_class)
 from project_genesis_v2.dashboard_data import DashboardDataError, load_dashboard_run
 from project_genesis_v2.data import (Bar, Partition, STEP, artificial_m15, label_windows,
-                                    make_windows, split_m15, switching_m15)
+                                    make_windows, split_m15, switching_m15, unseen_m15)
 from project_genesis_v2.learning import Hypothesis, Prediction
 from project_genesis_v2.pipeline import evaluate_frozen
 
@@ -223,6 +223,28 @@ def test_switching_series_reuses_one_fit_and_one_label(fitted, monkeypatch):
             assert metrics["predicted_class_counts"] == [guessed.count(0), guessed.count(1)]
             assert metrics["confusion_matrix_true_by_predicted"] == [
                 [cells[(0, 0)], cells[(0, 1)]], [cells[(1, 0)], cells[(1, 1)]]]
+
+
+def test_unseen_series_reuses_frozen_class_without_refit(fitted, monkeypatch):
+    import project_genesis_v2.comparison as comparison_module
+    import project_genesis_v2.learning as learning
+    import project_genesis_v2.pipeline as pipeline
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("refit")
+
+    monkeypatch.setattr(pipeline, "fit_classifier", boom)
+    monkeypatch.setattr(learning.Standardizer, "fit", boom)
+    monkeypatch.setattr(comparison_module, "fit_majority", boom)
+    frozen = {"fit_partition": "train", "class_counts": [71, 74], "labeled_count": 145,
+              "predicted_class": 1, "tie_class": 0}
+    result = evaluate_frozen(fitted, frozen, unseen_m15())
+    assert result["threshold"] == .5 and result["majority_predicted_class"] == 1
+    test = result["partitions"][2]
+    assert test["summary"]["inference_windows"] == 161
+    assert test["comparison"]["models"]["gru"]["class_counts"] == [121, 24]
+    assert {row["predicted_classes"]["train_majority"] for row in test["comparison"]["samples"]} == {1}
+    assert [row["anchor"] for row in test["comparison"]["samples"]] == split_baseline_anchors()[2]
 
 
 def split_baseline_anchors():

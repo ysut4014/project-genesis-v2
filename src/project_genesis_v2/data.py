@@ -258,3 +258,44 @@ def switching_m15(count=576):
             opening = high = low = close
         result.append(Bar(start+i*STEP, opening, high, low, close))
     return tuple(result)
+
+
+# Locked before scoring this unseen series. The seed is recorded and is not
+# used to draw regimes, prices, or the classification threshold.
+UNSEEN_SEED = 20261205
+UNSEEN_ORIGIN = 150.
+UNSEEN_STEP = .05
+UNSEEN_BLOCK = 64
+UNSEEN_REGIMES = ("up", "down", "flat", "up", "down", "flat", "up", "down", "flat")
+
+
+def unseen_m15(count=576):
+    """A second fixed path, distinct from ``switching_m15``.
+
+    Nine 64-bar blocks cycle up, down, flat. The test partition therefore
+    contains all three slopes. The schedule was chosen so that labeled test
+    rows can keep both classes; it was not chosen from model accuracy.
+    """
+    if (type(count) is not int or count != len(UNSEEN_REGIMES) * UNSEEN_BLOCK
+            or UNSEEN_SEED != 20261205 or not (UNSEEN_STEP > 0 and UNSEEN_ORIGIN > 0)):
+        raise ValueError("invalid_unseen_schedule")
+    start = datetime(2001, 2, 1, tzinfo=timezone.utc)
+    level = UNSEEN_ORIGIN
+    result = []
+    for i in range(count):
+        regime = UNSEEN_REGIMES[i // UNSEEN_BLOCK]
+        if regime == "up":
+            level += UNSEEN_STEP
+        elif regime == "down":
+            level -= UNSEEN_STEP
+        close = level
+        if regime == "up":
+            opening = close - .02
+            high, low = max(opening, close)+.03, min(opening, close)-.03
+        elif regime == "down":
+            opening = close + .02
+            high, low = max(opening, close)+.03, min(opening, close)-.03
+        else:
+            opening = high = low = close
+        result.append(Bar(start+i*STEP, opening, high, low, close))
+    return tuple(result)

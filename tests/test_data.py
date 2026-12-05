@@ -9,7 +9,7 @@ from project_genesis_v2.comparison import fit_majority, momentum_class
 from project_genesis_v2.data import (
     Bar, CONDITIONS, Partition, STEP, WindowBatch, artificial_m15, features, make_windows,
     label_windows, split_m15, SWITCH_BLOCK, SWITCH_REGIMES, SWITCH_SEED, SWITCH_STEP,
-    switching_m15,
+    switching_m15, UNSEEN_BLOCK, UNSEEN_REGIMES, UNSEEN_SEED, UNSEEN_STEP, unseen_m15,
 )
 
 
@@ -169,6 +169,32 @@ def test_switching_schedule_is_locked_before_scoring(bars):
         else:
             assert deltas and all(delta == 0. for delta in deltas)
     assert closes[96] < closes[95] and closes[192] == closes[191] and closes[288] > closes[287]
+
+
+def test_unseen_series_keeps_both_test_classes_before_scoring(bars):
+    assert (UNSEEN_SEED, UNSEEN_BLOCK, UNSEEN_STEP) == (20261205, 64, .05)
+    assert UNSEEN_REGIMES == ("up", "down", "flat", "up", "down", "flat", "up", "down", "flat")
+    rows = unseen_m15()
+    assert [bar.timestamp for bar in rows] == [bar.timestamp for bar in bars]
+    assert [bar.close for bar in rows] != [bar.close for bar in switching_m15()]
+    closes = [bar.close for bar in rows]
+    for index, regime in enumerate(UNSEEN_REGIMES):
+        segment = closes[index*UNSEEN_BLOCK:(index+1)*UNSEEN_BLOCK]
+        deltas = [after-before for before, after in zip(segment, segment[1:])]
+        if regime == "up":
+            assert all(delta > 0 for delta in deltas)
+        elif regime == "down":
+            assert all(delta < 0 for delta in deltas)
+        else:
+            assert all(delta == 0. for delta in deltas)
+    parts = split_m15(rows, validation_start=rows[192].timestamp, test_start=rows[384].timestamp)
+    test = parts[2]
+    windows = make_windows(test)
+    labels = label_windows(test, windows)
+    counts = [sum(sample.label == cls for sample in labels.samples) for cls in (0, 1)]
+    assert len(windows.windows) == 161 and dict(windows.excluded) == {"insufficient_history": 31}
+    assert len(labels.samples) == 145 and dict(labels.excluded) == {"target_outside_partition": 16}
+    assert counts == [121, 24]
 
 
 def test_unknown_artificial_condition_is_rejected():
