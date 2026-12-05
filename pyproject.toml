@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "project-genesis-v2"
+version = "0.1.0"
+description = "Standalone artificial M15 unidirectional GRU experiment"
+requires-python = ">=3.11,<3.13"
+dependencies = ["torch==2.15.0+cpu", "numpy==2.4.6"]
+
+[project.optional-dependencies]
+dashboard = ["streamlit==1.68.0", "altair==5.5.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

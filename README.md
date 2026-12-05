@@ -1,0 +1,172 @@
+# Project Genesis V2 — 人工M15／単方向GRUの初期実験
+
+独立した新規プロジェクトです。V1のファイル・モデル・取得器・特徴量実装を読み込まず、新規の人工データ生成とPyTorchコードだけで動作します。V1納品ZIPは変更しません。実データ取得、MT5、口座設定、発注機能はありません。
+
+## 今回の仮説と責任範囲
+
+| 項目 | 初期実験の定義 |
+| --- | --- |
+| データ | 2001-02-01 UTCから576本の人工M15。価格は任意単位の決定的な波形で、実相場ではない |
+| 分割 | 時刻で学習・検証・テスト各192本に分割した後、それぞれの区間内だけでウィンドウ生成 |
+| 入力 | `open, high, low, close`の順。確定した過去32本、形状`batch × 32 × 4` |
+| 予測時点 | 基準足の開始時刻+15分に、その足の確定OHLCを利用できるという人工仮定 |
+| ラベル | `close(t+16)/close(t)-1 > 0`を1、それ以外を0。予測時点から16本後の足の確定までが4時間 |
+| モデル | PyTorch `nn.GRU`、単方向・1層・隠れ次元32・dropout 0、最終状態から1 logit |
+| 学習 | CPU／float32、8 epochs、batch 32、Adam、学習率0.003、seed 20261205。学習区間だけをfit |
+| 推論 | sigmoid確率0.5以上をクラス1とする人工ルール。ウィンドウごとに隠れ状態を初期化し、ラベルは渡さない |
+| 保存 | `state_dict`とJSONメタデータ。標準化器・特徴量列順・仮説・学習範囲・PyTorch版・重みSHA-256を記録 |
+
+入力32本・隠れ次元32・4時間先・二値化・閾値0.5は初期仮説です。実データや実運用への採用、予測性能の合格基準ではありません。検証・テスト結果を使った設定変更やモデル選択は行いません。
+
+標準化の平均・母標準偏差は学習区間の有効OHLC行だけから計算し、検証・テスト・推論では更新しません。観測値が一定の列のscaleは1とします。これは欠損の0埋めとは異なります。
+
+## Windows／Python 3.11で実行
+
+64-bit Python 3.11と`py`ランチャー、依存取得用のインターネット接続が必要です。Git・V1・MT5・認証情報は不要です。PowerShellでこのREADMEのあるフォルダから実行します。venvのactivateや実行ポリシー変更は不要です。
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m project_genesis_v2 --output-directory artifacts\gru-demo
+$LASTEXITCODE
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+CPU版PyTorch 2.15.0+cpu・NumPy 2.4.6、試験用pytest 9.2.0を固定しています。`requirements-dev.txt`はpytestと画面の検証用依存を含みます。上記の順序でランタイムを先に導入してください。依存配布先への接続失敗やDLL読込失敗があれば、その出力を保持して停止します。
+
+出力先は**未作成の新規ディレクトリ**を指定します。既存の空フォルダや部分成果物も上書きしません。再実行時は`artifacts\gru-demo-2`など別名を使ってください。学習途中で失敗した場合も部分成果物を残します。
+
+| 出力 | 内容 |
+| --- | --- |
+| `artificial-m15.json` | 生成した人工OHLCとUTC足開始時刻 |
+| `model/weights.pt` | PyTorch標準の重みstate_dict。optimizerや学習オブジェクトのpickleは保存しない |
+| `model/metadata.json` | 単方向構造、特徴量列順、仮説、学習専用標準化器、学習件数・loss、版とhash |
+| `predictions.json` | 各区間の全有効入力窓に対する時刻・確率・分類。末尾のラベル未取得窓も含む |
+| `report.json` | 区間別採用／除外件数、理由、3方式の共通評価時刻・正解ラベル・予測クラスと集計、保存前後の一致確認 |
+
+```powershell
+Get-Content artifacts\gru-demo\report.json -Raw
+```
+
+連続した標準入力では各区間192本から入力窓161件、ラベル付き145件になります。最初31本は入力履歴不足、最後16窓は将来ラベルが同一区間内にないためです。その16窓も推論対象からは除外しません。混同行列は行が正解クラス、列が予測クラスです。学習区間の集計はin-sampleの学習診断で、未見予測ではありません。精度に合格ラインはありません。
+
+## 閲覧専用ダッシュボード
+
+上記のセットアップ後、次の順で実行します。画面だけの依存は`requirements-dashboard.txt`（Streamlit 1.68.0／Altair 5.5.0）に分けています。すでに開発用依存を導入した場合、最初のpipコマンドは省略できます。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dashboard.txt
+.\.venv\Scripts\python.exe -m project_genesis_v2 --output-directory artifacts\gru-dashboard-demo
+$LASTEXITCODE
+.\.venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1 --server.port 8512 --server.headless true --server.fileWatcherType none --browser.gatherUsageStats false -- --run-directory artifacts\gru-dashboard-demo
+```
+
+CLIの終了コード0を確認し、ブラウザーで **http://127.0.0.1:8512** を開きます。終了は起動したPowerShellでCtrl+C。ポートが使用中なら別ポートを指定し、そのURLへアクセスしてください。出力先が既存の場合はCLIが停止するため、新しい名前へ変えて画面の`--run-directory`も合わせます。画面上のフォルダー欄でも切替できます。相対パスはこのREADMEのあるフォルダーが基準です。依存取得以外の実行はローカルで、V1・口座・MT5は使いません。
+
+- **モデル比較**：選択した学習／検証／テスト区間で、GRU・学習多数派・1本モメンタムの評価件数・正解率・正解／予測それぞれのクラス別件数・混同行列を表示します。比較結果のない旧JSONは基準モデルを「未評価」とし、値を補いません。
+- **時系列**：人工終値とGRUスコアを、基準足の開始＋15分という確定仮定時刻で同じUTC軸へ対応付けます。ツールチップには足開始UTCも残します。ウォームアップ31本のスコアは空白のままです。欠測・時刻欠落で線を切り、補間・0埋めはしません。区間末尾のラベルなし16件も推論スコアは表示します。
+- **検証条件**：人工データ区分、モデル実装版・PyTorch版・重みhash、3区間のUTC範囲、入力窓32本・隠れ次元32・4時間先16本、推論件数とラベル付き評価件数を表示します。仮説や運用許可の状態は変更しません。
+
+画面は保存済み`report.json`・`artificial-m15.json`・`predictions.json`・`model/metadata.json`だけを読みます。学習・再推論・モデル重みの読込・成果物の書換えは行いません。CLIの`report.json`へ追加した`format_version=1`、`model_version`、重みhashと3つのJSONのSHA-256で内容の対応を確認します。hashは内容照合であり、実行の一意性や真正性の証明ではありません。画面は`weights.pt`自体のhashを再計算しません。
+
+| 画面のエラー | 確認する箇所 |
+| --- | --- |
+| `missing_file` | 指定フォルダーに上記4 JSONが揃っているか。デモの途中終了やフォルダー指定を確認 |
+| `invalid_json` | 表示されたファイルがUTF-8のJSONとして読めるか。壊れた成果物を画面で修復しない |
+| `format_mismatch` | 版・項目型・UTC時刻・件数の不一致。旧版の未version化レポートは現在のCLIで**別の新規フォルダー**へ生成する |
+| `artifact_mismatch` | 別の出力セットのJSONを混ぜていないか、生成後の変更がないか |
+| `read_error` | 表示されたファイルの読取権限など。昇格や自動再試行は行わない |
+
+エラー時は理由を表示して結果の描画を止めます。最後に正常表示した値を現在の結果として残しません。画面を開くだけでデモを再実行することはありません。
+
+## 人工M15の3方式比較
+
+比較は既存のラベル付き入力窓を共通の評価対象にします。テスト区間では3方式とも**同じUTC時刻・同じ正解ラベルの145件**です。GRUの推論161件とは区別し、末尾のラベルなし16件を評価へ追加しません。学習・検証区間もそれぞれ同じ方式で比較します。基準が入力32本より少ない履歴で計算できても、評価対象時刻を広げません。
+
+| 方式 | 固定ルール |
+| --- | --- |
+| GRU | 既存の学習条件を維持。上昇確率が0.5以上なら1、それ以外は0 |
+| 学習多数派 | **学習区間のラベル付き145件だけ**から多数派を決定し、全区間で同じクラスを固定予測。同数ならクラス0。検証・テストの分布は選択に使わない |
+| 1本モメンタム | 基準足と直前の連続確定足で`close(t)/close(t-1)-1 > 0`なら1。**リターン0と負値はクラス0**。未来ラベル・将来価格を予測入力へ渡さない |
+
+これらは人工比較の固定ルールで、運用閾値の承認や実市場での優劣の主張ではありません。GRUのfit対象・seed・epochs・モデル構造・分類閾値は変更していません。
+
+`report.json`の既存GRU集計を保持し、`model_comparison`を追加しています。
+
+- `majority`：fit区間、学習ラベルのクラス別件数、固定予測クラス、同数時クラス。
+- `partitions[].samples`：1行に共通の`anchor`（足開始UTC）、`available_at`（開始＋15分）、`true_class`、3方式の`predicted_classes`を保持します。方式ごとに別の対象時刻や正解ラベルを選びません。
+- `partitions[].models`：`evaluation_count`、正解の`class_counts`、予測の`predicted_class_counts`、`accuracy`、行＝正解／列＝予測の`confusion_matrix_true_by_predicted`。各クラス配列の順は`[0, 1]`です。
+
+画面は比較時刻・ラベル・固定ルール・集計と元JSONの対応を検査し、不一致なら描画を止めます。旧JSONに比較結果がなければその場で基準を実行せず、未評価を維持します。比較JSONは既存の`format_version=1`への追加項目であり、既存の生成物は上書きしません。
+
+比較を新しく生成する場合は、未作成の出力先を指定します。
+
+```powershell
+.\.venv\Scripts\python.exe -m project_genesis_v2 --output-directory artifacts\gru-comparison-demo
+$LASTEXITCODE
+.\.venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1 --server.port 8512 --server.headless true --server.fileWatcherType none --browser.gatherUsageStats false -- --run-directory artifacts\gru-comparison-demo
+```
+
+すでにこの出力先がある場合は、表示コマンドだけを実行するか、新規生成には別名を指定してください。全方式で正解ラベルのない16件を埋めず、人工データ上の精度・順位に合格ラインを設けません。
+
+## 欠損と境界、読戻しの契約
+
+- 時刻はUTCのM15足開始。重複・逆順・系列混在は拒否し、並べ替えません。
+- 入力32本に時刻欠落や不正／欠損OHLC、未確定足があれば、その入力窓を除外します。補間や0埋めはしません。
+- ラベルまでの16本にも連続性・有効値を要求します。欠損をまたいだ位置指定や、隣の区間の価格で4時間先を補いません。
+- 区間開始の不足履歴を前区間から借りません。学習・検証・テストの`input_exclusions`と`label_exclusions`を別に数えます。
+- `load_model()`と`predict()`にはfitやラベル読取がありません。特徴量順や構造・学習scopeの不一致、重みhash不一致等は拒否します。
+- 読戻しは同じPyTorch版・CPUで、自分で作成したローカル成果物を対象にします。重みhashはbytesの照合で、メタデータの真正性や第三者ファイルの安全性を証明しません。
+
+## 回帰試験の保証範囲
+
+固定済みモデルと学習済み標準化器に対し、予測時点より後の価格を変更・削除し、過去の予測が変わらないことを検査します。未来ラベルが実際に変わる入力も使います。再学習でモデル自体を変えた場合の過去予測不変は保証しません。
+
+同一CPU／PyTorch版で、確率の絶対許容差は事前固定の`1e-6`、相対許容差0、分類は完全一致です。保存前後に加え、独立Pythonプロセスでも読戻し、fit・標準化再fit・optimizerへの到達を禁止した状態で推論します。版・ハードウェア・GPU間の完全一致は未検証です。
+
+V1納品基準は`34d9b47534f6f05696987bf420f1904cb63a2b11`、固定ZIPのSHA-256は`A8539F9CBDC099CA4F9D8FE3FC8652843016E9479514DE505FDEA4F745EF0352`です。これは分離確認用の記録で、V2実行時の参照先ではありません。生成物・venvはソースへ同梱せず、実データ承認・運用承認・発注許可を生成しません。
+
+## ファイル構成と今回の結果
+
+| ファイル | 担当 |
+| --- | --- |
+| `src/project_genesis_v2/data.py` | 人工M15、UTC分割、連続入力窓、区間内4時間先ラベルと除外理由 |
+| `src/project_genesis_v2/learning.py` | 学習区間専用の標準化、単方向GRU、学習、ラベル不要の推論 |
+| `src/project_genesis_v2/artifact.py` | state_dict・標準化器・設定の保存と読戻し |
+| `src/project_genesis_v2/pipeline.py`・`__main__.py`・`__init__.py` | 人工実験の実行・集計・CLI・版 |
+| `src/project_genesis_v2/comparison.py`・`tests/test_comparison.py` | 学習専用多数派・1本モメンタム・共通145件の集計と結合回帰 |
+| `dashboard.py`・`src/project_genesis_v2/dashboard_view.py` | 閲覧専用Streamlit入口・1画面の表示 |
+| `src/project_genesis_v2/dashboard_data.py`・`tests/test_dashboard.py` | JSON照合・UTC結合・欠測表示・画面とエラーの回帰 |
+| `requirements-dashboard.txt` | 学習コアから分けた画面用依存 |
+| `tests/conftest.py`・`test_data.py`・`test_learning.py`・`test_artifact_and_cli.py` | 人工fixtureと直接回帰 |
+| `pyproject.toml`・`requirements.txt`・`requirements-dev.txt`・`.gitignore` | 独立パッケージ・依存と生成物の除外 |
+
+2026-12-05、Windows／Python 3.11.9・PyTorch 2.15.0+cpu・NumPy 2.4.6で、最終試験は **37 passed、失敗・error・skip各0、終了コード0**。初回34 passedに境界試験3件と未来入力への感度確認を追加した結果で、件数を合算しません。初期smoke時のNumPy不足警告はV2の依存明示で解消しました。
+
+READMEのデモも終了コード0。各区間の入力窓161件／ラベル付き145件／入力履歴不足31件／ラベル区間外16件を確認しました。未来価格・未来ラベル変更後の過去70予測の最大差0、未来末尾削除時の最大差0、別Pythonプロセスの読戻し161予測の最大差0、分類完全一致、読戻し時fit／標準化再fit／optimizer呼出し0でした。デモ自身の保存前後最大差も0です。人工データ上の動作確認であり、実相場での予測性能ではありません。
+
+同日のダッシュボード追加後、**追加22件＋既存37件＝59 passed、失敗・error・skip各0、終了コード0**を確認しました。既存37件を含む今回の回帰結果で、過去の件数は加算しません。実CLIから作成したJSONで、UTC結合、予測なし区間と末尾推論、基準モデル未評価、ファイル欠落・破損・形式／内容不一致、閲覧前後の成果物不変を検査しました。独立PythonでTorch・V1・MT5のimportを禁止しても画面が動くことを確認しています。追加中に極端に大きい整数のスコアで画面の数値検証が例外になる1件を再現し、不正数値として拒否するよう修正しました。修正前の1 failed、修正後の単独1 passedは最終59件と別の記録です。
+
+実CLIのテスト区間は推論161件・ラベル付き評価145件・正解率91.03%・混同行列`[[62,10],[3,70]]`でした。基準モデルは未評価です。localhostのStreamlitへheadless Chromium（ブラウザー時区Asia/Tokyo、1440×1080）で接続し、主要項目、UTCグラフ、条件表、ファイル欠落エラーと正常表示への復帰を確認しました。HTTP 200・ブラウザー例外0・入力成果物の変更0です。このWindows上の確認であり、別PCや完全オフライン、異なる画面寸法の表示は未検証です。
+
+その後の3方式比較追加では、学習ラベルのクラス別件数`[71,74]`から多数派をクラス1に固定しました。テスト区間の共通正解は`[72,73]`です。実CLIの`artifacts/gru-comparison-demo`から得た結果は次のとおりです。
+
+| 方式 | 評価件数 | 正解率 | 予測クラス件数 `[0,1]` | 混同行列 `[[00,01],[10,11]]` |
+| --- | ---: | ---: | --- | --- |
+| GRU | 145 | 91.03% | `[65,80]` | `[[62,10],[3,70]]` |
+| 学習多数派 | 145 | 50.34% | `[0,145]` | `[[0,72],[0,73]]` |
+| 1本モメンタム | 145 | 64.83% | `[67,78]` | `[[44,28],[23,50]]` |
+
+比較追加の直接試験は23 passed・終了コード0。表示配置の調整後の最終回帰は**追加23件＋既存59件＝82 passed、失敗・error・skip各0、終了コード0**でした。直接23件や途中の全件結果を最終82件へ重ねて加算しません。比較追加前とGRUの全区間の予測JSON・学習記録・ハイパーパラメータ・既存集計が一致し、学習・推論・保存モジュールと元の37件の試験ファイルは変更していません。既存の未評価試験は比較欄のない旧JSONを明示的に使い、その拒否・未評価境界を維持しました。
+
+今回の実CLI生成JSONについて、Streamlit AppTestとlocalhostのheadless Chromiumの両方で3方式の表・混同行列・推論／評価件数の分離を確認しました。ブラウザーHTTP 200・例外0・閲覧による成果物変更0です。これらの精度・順位は人工データ上の比較で、実市場の性能、モデル昇格、実運用を承認するものではありません。V1納品ZIPと作業ツリーは不変です。
+
+## 公式参照（2026-12-05確認）
+
+- [PyTorch GRU](https://docs.pytorch.org/docs/2.15/generated/torch.nn.GRU.html): 単方向、batch-first、初期隠れ状態と出力形状。
+- [torch.load](https://docs.pytorch.org/docs/2.15/generated/torch.load.html): `weights_only=True`、CPUへのmap_location。実装ではstate_dictだけを保存・読戻しする。
+- [PyTorch再現性](https://docs.pytorch.org/docs/2.15/notes/randomness.html): 異なる版・プラットフォーム・CPU/GPUでの再現性は一般には保証されない。
+- [Streamlit AppTest](https://docs.streamlit.io/develop/api-reference/app-testing/st.testing.v1.apptest): 保存済みCLI出力を用いた画面要素・切替・エラーの試験。
+- [Streamlit Altair chart](https://docs.streamlit.io/develop/api-reference/charts/st.altair_chart): UTC軸を明示した2段の時系列表示。
