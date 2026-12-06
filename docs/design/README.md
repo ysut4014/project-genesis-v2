@@ -1,5 +1,9 @@
 # 画面設計
 
-## 稼働状況
+## A・ダッシュボード
 
-稼働状況画面のラフは [genesis-v2-operations-rough.pdf](genesis-v2-operations-rough.pdf) です。
+A・ダッシュボードのラフは [genesis-v2-dashboard-rough.pdf](genesis-v2-dashboard-rough.pdf) です。
+
+## B・稼働状況
+
+B・稼働状況のラフは [genesis-v2-operations-rough.pdf](genesis-v2-operations-rough.pdf) です。
