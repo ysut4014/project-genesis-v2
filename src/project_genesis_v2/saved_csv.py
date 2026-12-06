@@ -198,8 +198,11 @@ def inspect_saved_csv_file(path, *, price_type, source, validation_start, test_s
     return report
 
 
-def verify_saved_csv_fingerprint(csv_path, report_path):
-    """Hash the CSV bytes and compare them with ``csv_sha256``. Does not parse the CSV."""
+def matched_inspection(csv_path, report_path):
+    """Return the CSV bytes and inspection object when ``csv_sha256`` matches.
+
+    The CSV is read once and is not parsed. A mismatch raises before any caller can evaluate it.
+    """
     csv_path = Path(csv_path)
     report_path = Path(report_path)
     if not csv_path.is_file():
@@ -227,7 +230,12 @@ def verify_saved_csv_fingerprint(csv_path, report_path):
     recorded = data["csv_sha256"]
     if type(recorded) is not str or re.fullmatch(r"[0-9a-f]{64}", recorded) is None:
         raise ValueError("csv_sha256_invalid")
-    digest = hashlib.sha256(raw).hexdigest()
-    if digest != recorded:
+    if hashlib.sha256(raw).hexdigest() != recorded:
         raise ValueError("csv_sha256_mismatch")
-    return digest
+    return raw, data
+
+
+def verify_saved_csv_fingerprint(csv_path, report_path):
+    """Hash the CSV bytes and compare them with ``csv_sha256``. Does not parse the CSV."""
+    raw, _report = matched_inspection(csv_path, report_path)
+    return hashlib.sha256(raw).hexdigest()
