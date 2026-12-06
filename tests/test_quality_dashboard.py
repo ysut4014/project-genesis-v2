@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -49,6 +50,23 @@ def screen_with(json_path):
     return app
 
 
+IDENTITY_LABELS = (
+    ("csv_sha256", "CSVのSHA-256"),
+    ("first_bar_start", "先頭の足開始UTC"),
+    ("last_bar_start", "末尾の足開始UTC"),
+    ("validation_start", "検証開始UTC"),
+    ("test_start", "テスト開始UTC"),
+)
+
+
+def identity_records(report):
+    return [{label: report[key] for key, label in IDENTITY_LABELS}]
+
+
+def unrecorded_identity():
+    return [{label: "未記録" for _key, label in IDENTITY_LABELS}]
+
+
 def test_quality_screen_matches_cli_json_and_keeps_dashboard_selection(tmp_path):
     bars = artificial_m15()
     clean_path, clean = inspect_json(tmp_path, bars, "clean", "bid", "artificial_csv_fixture")
@@ -79,7 +97,8 @@ def test_quality_screen_matches_cli_json_and_keeps_dashboard_selection(tmp_path)
         "価格が空欄の行": str(gapped["missing_field_count"]),
         "欠測したM15": str(gapped["absent_slot_count"]),
         "欠損件数": str(gapped["missing_count"])}
-    assert app.dataframe[0].value.to_dict("records") == [
+    assert app.dataframe[0].value.to_dict("records") == identity_records(gapped)
+    assert app.dataframe[1].value.to_dict("records") == [
         {"区間": label, "推論窓数": part["inference_windows"], "分類の評価対象件数": part["evaluation_count"]}
         for label, part in zip(("学習", "検証", "テスト"), gapped["partitions"])]
 
@@ -88,12 +107,13 @@ def test_quality_screen_matches_cli_json_and_keeps_dashboard_selection(tmp_path)
     assert {item.label: item.value for item in app.metric}["欠損件数"] == "0"
     assert {item.label: item.value for item in app.metric}["出所"] == clean["source"]
     assert any(item.value == "欠損なし" for item in app.caption)
-    assert len(app.dataframe) == 1
-    assert app.dataframe[0].value.to_dict("records") == [
+    assert len(app.dataframe) == 2
+    assert app.dataframe[0].value.to_dict("records") == identity_records(clean)
+    assert app.dataframe[1].value.to_dict("records") == [
         {"区間": label, "推論窓数": part["inference_windows"], "分類の評価対象件数": part["evaluation_count"]}
         for label, part in zip(("学習", "検証", "テスト"), clean["partitions"])]
     assert all(row["推論窓数"] == 161 and row["分類の評価対象件数"] == 145
-               for row in app.dataframe[0].value.to_dict("records"))
+               for row in app.dataframe[1].value.to_dict("records"))
 
     app.radio(key="screen").set_value(SCREEN_A).run()
     assert not app.exception and not app.error
@@ -216,10 +236,11 @@ def test_quality_screen_shows_gap_details_from_cli_json(tmp_path):
     app = screen_with(path)
     assert not app.exception and not app.error
     assert not any(item.value == "欠損なし" for item in app.caption)
-    assert app.dataframe[1].value.to_dict("records") == [
+    assert app.dataframe[0].value.to_dict("records") == identity_records(report)
+    assert app.dataframe[2].value.to_dict("records") == [
         {"UTC日時": row["timestamp"], "空欄の価格項目": "、".join(row["fields"])}
         for row in report["missing_fields"]]
-    assert app.dataframe[2].value.to_dict("records") == [
+    assert app.dataframe[3].value.to_dict("records") == [
         {"欠測したM15のUTC日時": stamp} for stamp in report["absent_slots"]]
 
     broken = tmp_path / "bad-detail.json"
@@ -235,3 +256,53 @@ def test_quality_screen_shows_gap_details_from_cli_json(tmp_path):
     app.text_input(key="quality_json").set_value(str(broken)).run()
     assert "format_mismatch" in app.error[0].value and "missing_fields[0].fields" in app.error[0].value
     assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+
+def test_quality_screen_shows_csv_identity_and_opens_older_json(tmp_path):
+    bars = artificial_m15()
+    path, report = inspect_json(tmp_path, bars, "identity", "bid", "artificial_csv_fixture")
+    app = screen_with(path)
+    assert not app.exception and not app.error
+    assert app.dataframe[0].value.to_dict("records") == identity_records(report)
+    assert report["csv_sha256"] == hashlib.sha256((tmp_path / "identity.csv").read_bytes()).hexdigest()
+    assert report["first_bar_start"].endswith("+00:00")
+    assert report["validation_start"].endswith("+00:00") and report["test_start"].endswith("+00:00")
+
+    legacy = tmp_path / "legacy.json"
+    older = json.loads(path.read_text(encoding="utf-8"))
+    for key, _label in IDENTITY_LABELS:
+        older.pop(key)
+    legacy.write_text(json.dumps(older), encoding="utf-8")
+    loaded = load_quality_report(legacy)
+    assert all(key not in loaded for key, _label in IDENTITY_LABELS)
+    app.text_input(key="quality_json").set_value(str(legacy)).run()
+    assert not app.exception and not app.error
+    assert app.dataframe[0].value.to_dict("records") == unrecorded_identity()
+    assert {item.label: item.value for item in app.metric}["出所"] == report["source"]
+    assert {item.label: item.value for item in app.metric}["欠損件数"] == "0"
+    assert app.dataframe[1].value.to_dict("records")[2]["分類の評価対象件数"] == 145
+
+    bad = tmp_path / "bad-sha.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["csv_sha256"] = stored["csv_sha256"].upper()
+    bad.write_text(json.dumps(stored), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(bad)).run()
+    assert "format_mismatch" in app.error[0].value and "csv_sha256" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    stored["csv_sha256"] = report["csv_sha256"]
+    stored["first_bar_start"] = report["last_bar_start"]
+    stored["last_bar_start"] = report["first_bar_start"]
+    bad.write_text(json.dumps(stored), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(bad)).run()
+    assert "first_bar_start <= last_bar_start" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    stored["first_bar_start"] = report["first_bar_start"]
+    stored["last_bar_start"] = report["last_bar_start"]
+    stored["validation_start"] = report["test_start"]
+    stored["test_start"] = report["validation_start"]
+    bad.write_text(json.dumps(stored), encoding="utf-8")
+    with pytest.raises(QualityDataError) as error:
+        load_quality_report(bad)
+    assert error.value.code == "format_mismatch" and "validation_start < test_start" in str(error.value)

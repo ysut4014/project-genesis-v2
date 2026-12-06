@@ -1,8 +1,10 @@
 import csv
+import hashlib
 import json
 import subprocess
 import sys
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -258,6 +260,9 @@ def test_saved_csv_command_counts_blank_prices_and_absent_slots(bars, tmp_path):
     assert report["missing_field_count"] == 2
     assert report["absent_slot_count"] == 1
     assert report["missing_count"] == 3
+    assert report["csv_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert report["first_bar_start"] == bars[0].timestamp.isoformat()
+    assert report["last_bar_start"] == bars[-1].timestamp.isoformat()
     assert [row["evaluation_count"] for row in report["partitions"]] == [
         row["evaluation_count"] for row in inspect_saved_m15(
             load_saved_usdjpy_m15(path, price_type="mid", source="artificial_csv_fixture"),
@@ -333,3 +338,58 @@ def test_mixed_price_types_stay_distinct(bars, tmp_path):
     with pytest.raises(ValueError, match="mixed_series"):
         split_m15(bid.bars[:4]+ask.bars[4:], validation_start=bars[2].timestamp,
                   test_start=bars[4].timestamp)
+
+
+def test_inspection_hash_follows_the_parsed_bytes(bars, tmp_path, monkeypatch):
+    rows = [cells(bar) for bar in bars]
+    original = tmp_path / "original.csv"
+    copy = tmp_path / "copy.csv"
+    write_csv(original, rows)
+    copy.write_bytes(original.read_bytes())
+    bounds = dict(price_type="bid", source="artificial_csv_fixture",
+                  validation_start=bars[192].timestamp, test_start=bars[384].timestamp)
+    first = inspect_saved_csv_file(original, **bounds)
+    second = inspect_saved_csv_file(copy, **bounds)
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    assert first["csv_sha256"] == second["csv_sha256"] == digest
+    assert inspect_saved_csv_file(original, **bounds)["csv_sha256"] == digest
+    assert first["first_bar_start"] == bars[0].timestamp.isoformat()
+    assert first["last_bar_start"] == bars[-1].timestamp.isoformat()
+    assert first["validation_start"] == bars[192].timestamp.isoformat()
+    assert first["test_start"] == bars[384].timestamp.isoformat()
+
+    changed_rows = [list(row) for row in rows]
+    _stamp, _open, high, low, close = changed_rows[80]
+    changed_rows[80][4] = (low + close) / 2 if low < close else (close + high) / 2
+    changed = tmp_path / "changed.csv"
+    write_csv(changed, changed_rows)
+    other = inspect_saved_csv_file(changed, **bounds)
+    assert other["csv_sha256"] == hashlib.sha256(changed.read_bytes()).hexdigest()
+    assert other["csv_sha256"] != digest
+    assert other["first_bar_start"] == first["first_bar_start"]
+    assert other["last_bar_start"] == first["last_bar_start"]
+
+    payload = original.read_bytes()
+    calls = {"n": 0}
+
+    def counted(self):
+        calls["n"] += 1
+        return payload if calls["n"] == 1 else payload + b"\n"
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    checked = inspect_saved_csv_file(original, **bounds)
+    assert calls["n"] == 1
+    assert checked["csv_sha256"] == digest
+
+    child = subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "inspect-saved-csv",
+         "--csv", str(changed), "--price-type", "bid", "--source", "artificial_csv_fixture",
+         "--validation-start", bars[192].timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+         "--test-start", bars[384].timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")],
+        capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    command = json.loads(child.stdout)
+    assert command["csv_sha256"] == other["csv_sha256"]
+    assert command["validation_start"] == bars[192].timestamp.isoformat()
+    assert command["test_start"] == bars[384].timestamp.isoformat()
+    assert command["validation_start"].endswith("+00:00")

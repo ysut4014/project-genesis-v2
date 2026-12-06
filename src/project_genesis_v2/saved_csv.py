@@ -6,6 +6,8 @@ exclusions are the existing partition checks.
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
+import io
 import math
 from pathlib import Path
 
@@ -65,18 +67,30 @@ class SavedM15:
         return f"{self.instrument}_{self.timeframe}_{self.price_type.upper()}"
 
 
-def load_saved_usdjpy_m15(path, *, price_type, source):
-    """Read one local CSV. ``source`` is stored and is not contacted."""
+def _require_price_and_source(price_type, source):
     if type(price_type) is not str or price_type not in PRICE_TYPES:
         raise ValueError("price_type_and_source_required")
     if type(source) is not str or not source.strip():
         raise ValueError("price_type_and_source_required")
+
+
+def _read_csv_bytes(path):
     path = Path(path)
     if not path.is_file():
         raise ValueError("csv_file_required")
+    return path.read_bytes()
+
+
+def load_saved_usdjpy_m15(path, *, price_type, source):
+    """Read one local CSV. ``source`` is stored and is not contacted."""
+    _require_price_and_source(price_type, source)
+    return _saved_from_csv_bytes(_read_csv_bytes(path), price_type=price_type, source=source)
+
+
+def _saved_from_csv_bytes(raw, *, price_type, source):
     series = f"{INSTRUMENT}_{TIMEFRAME}_{price_type.upper()}"
     try:
-        with path.open(encoding="utf-8-sig", newline="") as handle:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle, restkey="_extra")
             if reader.fieldnames != list(COLUMNS):
                 raise ValueError("csv_columns_required")
@@ -96,12 +110,12 @@ def load_saved_usdjpy_m15(path, *, price_type, source):
                 if empty:
                     missing.append((stamp, empty))
                 bars.append(bar)
+            rows = tuple(bars)
+            _check_rows(rows)
+            return SavedM15(INSTRUMENT, TIMEFRAME, price_type, source.strip(), rows, tuple(missing),
+                            _absent_slots(rows))
     except UnicodeDecodeError:
         raise ValueError("csv_utf8_required") from None
-    rows = tuple(bars)
-    _check_rows(rows)
-    return SavedM15(INSTRUMENT, TIMEFRAME, price_type, source.strip(), rows, tuple(missing),
-                    _absent_slots(rows))
 
 
 def _utc_m15(text):
@@ -163,9 +177,19 @@ def inspect_saved_m15(saved, *, validation_start, test_start):
 
 
 def inspect_saved_csv_file(path, *, price_type, source, validation_start, test_start):
-    """Count gaps and labeled windows in one saved CSV. No fit, profit, or orders."""
-    saved = load_saved_usdjpy_m15(path, price_type=price_type, source=source)
+    """Count gaps and labeled windows in one saved CSV. No fit, profit, or orders.
+
+    ``csv_sha256`` is the SHA-256 of the bytes parsed for this report. The path is not read again.
+    """
+    _require_price_and_source(price_type, source)
+    raw = _read_csv_bytes(path)
+    saved = _saved_from_csv_bytes(raw, price_type=price_type, source=source)
     report = inspect_saved_m15(saved, validation_start=validation_start, test_start=test_start)
+    report["csv_sha256"] = hashlib.sha256(raw).hexdigest()
+    report["first_bar_start"] = saved.bars[0].timestamp.isoformat()
+    report["last_bar_start"] = saved.bars[-1].timestamp.isoformat()
+    report["validation_start"] = validation_start.isoformat()
+    report["test_start"] = test_start.isoformat()
     report["missing_field_count"] = len(saved.missing_fields)
     report["absent_slot_count"] = len(saved.absent_slots)
     report["missing_count"] = report["missing_field_count"] + report["absent_slot_count"]
