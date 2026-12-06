@@ -1,6 +1,9 @@
 """Read one JSON file written by inspect-saved-csv. Does not load the CSV again."""
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+
+from .data import FEATURES, check_time
 
 PARTITIONS = ("train", "validation", "test")
 PARTITION_LABELS = {"train": "学習", "validation": "検証", "test": "テスト"}
@@ -23,6 +26,25 @@ def require(condition, field):
 
 def count(value):
     return type(value) is int and value >= 0
+
+
+def utc_m15_text(value):
+    if type(value) is not str or value.strip() == "":
+        return False
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if stamp.utcoffset() != timedelta(0):
+        return False
+    try:
+        check_time(stamp.astimezone(timezone.utc))
+    except ValueError:
+        return False
+    return True
 
 
 def load_quality_report(path):
@@ -49,12 +71,16 @@ def load_quality_report(path):
     require(data["series"] == f"USDJPY_M15_{data['price_type'].upper()}", "series")
     require(count(data["bars"]), "bars")
     require(type(data["missing_fields"]) is list, "missing_fields")
-    require(all(type(row) is dict and type(row.get("timestamp")) is str
-                and type(row.get("fields")) is list and row["fields"]
-                and all(type(name) is str and name for name in row["fields"])
-                for row in data["missing_fields"]), "missing_fieldsの行")
-    require(type(data["absent_slots"]) is list and all(type(item) is str for item in data["absent_slots"]),
-            "absent_slots")
+    for index, row in enumerate(data["missing_fields"]):
+        require(type(row) is dict, f"missing_fields[{index}]")
+        require(utc_m15_text(row.get("timestamp")), f"missing_fields[{index}].timestamp")
+        fields = row.get("fields")
+        require(type(fields) is list and fields
+                and all(type(name) is str and name in FEATURES for name in fields)
+                and len(set(fields)) == len(fields), f"missing_fields[{index}].fields")
+    require(type(data["absent_slots"]) is list, "absent_slots")
+    for index, slot in enumerate(data["absent_slots"]):
+        require(utc_m15_text(slot), f"absent_slots[{index}]")
     require(count(data["missing_field_count"]) and count(data["absent_slot_count"])
             and count(data["missing_count"]), "欠損件数")
     require(data["missing_field_count"] == len(data["missing_fields"]), "missing_field_count")
