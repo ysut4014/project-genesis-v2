@@ -11,6 +11,7 @@ import pytest
 from project_genesis_v2.data import STEP, label_windows, make_windows, split_m15
 from project_genesis_v2.saved_csv import (
     COLUMNS, inspect_saved_csv_file, inspect_saved_m15, load_saved_usdjpy_m15,
+    verify_saved_csv_fingerprint,
 )
 import project_genesis_v2.saved_csv as saved_csv
 
@@ -393,3 +394,112 @@ def test_inspection_hash_follows_the_parsed_bytes(bars, tmp_path, monkeypatch):
     assert command["validation_start"] == bars[192].timestamp.isoformat()
     assert command["test_start"] == bars[384].timestamp.isoformat()
     assert command["validation_start"].endswith("+00:00")
+
+
+def verify_command(csv_path, report_path):
+    return subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "verify-saved-csv",
+         "--csv", str(csv_path), "--report", str(report_path)],
+        capture_output=True, text=True, timeout=30)
+
+
+def test_verify_saved_csv_compares_raw_bytes_only(bars, tmp_path, monkeypatch):
+    rows = [cells(bar) for bar in bars]
+    csv_path = tmp_path / "bars.csv"
+    write_csv(csv_path, rows)
+    bounds = dict(price_type="bid", source="artificial_csv_fixture",
+                  validation_start=bars[192].timestamp, test_start=bars[384].timestamp)
+    report = inspect_saved_csv_file(csv_path, **bounds)
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    digest = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+
+    matched = verify_command(csv_path, report_path)
+    assert matched.returncode == 0, matched.stderr
+    assert matched.stderr == ""
+    assert json.loads(matched.stdout) == {"csv_sha256": digest}
+
+    bom = tmp_path / "report-bom.json"
+    bom.write_bytes(b"\xef\xbb\xbf" + report_path.read_bytes())
+    bom_match = verify_command(csv_path, bom)
+    assert bom_match.returncode == 0, bom_match.stderr
+    assert json.loads(bom_match.stdout) == {"csv_sha256": digest}
+
+    changed_rows = [list(row) for row in rows]
+    _stamp, _open, high, low, close = changed_rows[80]
+    changed_rows[80][4] = (low + close) / 2 if low < close else (close + high) / 2
+    changed = tmp_path / "changed.csv"
+    write_csv(changed, changed_rows)
+    assert changed.read_bytes() != csv_path.read_bytes()
+    mismatch = verify_command(changed, report_path)
+    assert mismatch.returncode == 1 and mismatch.stdout == ""
+    assert json.loads(mismatch.stderr) == {"error": "csv_sha256_mismatch"}
+
+    older = dict(report)
+    older.pop("csv_sha256")
+    old_path = tmp_path / "old.json"
+    old_path.write_text(json.dumps(older), encoding="utf-8")
+    unrecorded = verify_command(csv_path, old_path)
+    assert unrecorded.returncode == 1 and unrecorded.stdout == ""
+    assert json.loads(unrecorded.stderr) == {"error": "csv_sha256_unrecorded"}
+
+    invalid = dict(report)
+    invalid["csv_sha256"] = digest.upper()
+    invalid_path = tmp_path / "invalid-hash.json"
+    invalid_path.write_text(json.dumps(invalid), encoding="utf-8")
+    invalid_hash = verify_command(csv_path, invalid_path)
+    assert invalid_hash.returncode == 1 and invalid_hash.stdout == ""
+    assert json.loads(invalid_hash.stderr) == {"error": "csv_sha256_invalid"}
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    broken_child = verify_command(csv_path, broken)
+    assert broken_child.returncode == 1 and broken_child.stdout == ""
+    assert json.loads(broken_child.stderr) == {"error": "invalid_json"}
+
+    missing_csv = verify_command(tmp_path / "missing.csv", report_path)
+    assert missing_csv.returncode == 1 and missing_csv.stdout == ""
+    assert json.loads(missing_csv.stderr) == {"error": "csv_file_required"}
+    missing_report = verify_command(csv_path, tmp_path / "missing.json")
+    assert missing_report.returncode == 1 and missing_report.stdout == ""
+    assert json.loads(missing_report.stderr) == {"error": "report_file_required"}
+
+    def parsed(*_args, **_kwargs):
+        raise AssertionError("csv parsed during verify")
+
+    monkeypatch.setattr(saved_csv, "_saved_from_csv_bytes", parsed)
+    assert verify_saved_csv_fingerprint(csv_path, report_path) == digest
+
+
+def test_verify_command_does_not_import_training(bars, tmp_path):
+    csv_path = tmp_path / "bars.csv"
+    write_csv(csv_path, [cells(bar) for bar in bars])
+    report = inspect_saved_csv_file(
+        csv_path, price_type="bid", source="artificial_csv_fixture",
+        validation_start=bars[192].timestamp, test_start=bars[384].timestamp)
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    script = tmp_path / "guard.py"
+    script.write_text(
+        "import json, sys, runpy\n"
+        "sys.argv = ['project_genesis_v2', 'verify-saved-csv', '--csv', sys.argv[1],\n"
+        "            '--report', sys.argv[2]]\n"
+        "try:\n"
+        "    runpy.run_module('project_genesis_v2', run_name='__main__')\n"
+        "except SystemExit as exc:\n"
+        "    code = exc.code\n"
+        "else:\n"
+        "    code = None\n"
+        "forbidden = sorted(name for name in sys.modules if name == 'torch'\n"
+        "                   or name.startswith('project_genesis_v2.learning')\n"
+        "                   or name.startswith('project_genesis_v2.pipeline')\n"
+        "                   or name.startswith('project_genesis_v2.trading')\n"
+        "                   or name.startswith('project_genesis_v2.comparison')\n"
+        "                   or name.startswith('project_genesis_v2.quality'))\n"
+        "print(json.dumps({'exit': code, 'forbidden': forbidden}), file=sys.stderr)\n",
+        encoding="utf-8")
+    child = subprocess.run([sys.executable, str(script), str(csv_path), str(report_path)],
+                           capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    assert json.loads(child.stdout)["csv_sha256"] == report["csv_sha256"]
+    assert json.loads(child.stderr) == {"exit": 0, "forbidden": []}
