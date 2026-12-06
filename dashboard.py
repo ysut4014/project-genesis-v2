@@ -1,4 +1,7 @@
-"""Launch with: python -m streamlit run dashboard.py -- --run-directory PATH"""
+"""Launch with: python -m streamlit run dashboard.py -- --run-directory PATH
+
+The page opens on A. B is a fixed sample and does not use this directory.
+"""
 import argparse
 from pathlib import Path
 

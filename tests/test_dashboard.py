@@ -73,9 +73,11 @@ def test_utc_alignment_keeps_warmup_and_unlabeled_tail(generated_run, partition)
         assert row["score"] == actual["probability_up"]
         assert row["確定仮定UTC"].endswith("UTC")
     spec = timeline_chart(run, partition).to_dict()
+    def chart_unit(panel):
+        return panel["layer"][0] if "layer" in panel else panel
     assert spec["resolve"]["scale"]["x"] == "shared"
-    assert all(panel["encoding"]["x"]["scale"]["type"] == "utc" for panel in spec["vconcat"])
-    assert spec["vconcat"][1]["encoding"]["detail"]["field"] == "score_segment"
+    assert all(chart_unit(panel)["encoding"]["x"]["scale"]["type"] == "utc" for panel in spec["vconcat"])
+    assert chart_unit(spec["vconcat"][1])["encoding"]["detail"]["field"] == "score_segment"
 
 
 def test_chart_segments_break_at_nulls_and_absent_m15_rows(generated_run):
@@ -153,6 +155,16 @@ def test_bad_json_and_mixed_or_inconsistent_content_reject_at_expected_reason(ge
     assert error.value.code == code and message in str(error.value)
 
 
+def headline_metrics(report, partition):
+    """The four cards, derived from the saved report rather than the design rough."""
+    part = next(item for item in report["partitions"] if item["partition"] == partition)
+    pnl = next(item for item in report["offline_pnl"]["partitions"] if item["partition"] == partition)
+    accuracy = part["accuracy_on_labeled_windows"]
+    net = pnl["methods"]["gru"]["realized_pnl_after_costs"]
+    return [f"{accuracy:.2%}" if accuracy is not None else "未評価", str(part["labeled_windows"]),
+            str(pnl["decision_count"]), f"{net:+.4f}"]
+
+
 def app_at(directory):
     app = AppTest.from_file(APP, default_timeout=20).run()
     assert not app.exception
@@ -166,21 +178,18 @@ def test_actual_page_shows_model_timeseries_conditions_and_is_read_only(generate
     assert not app.exception and not app.error
     assert app.title[0].value == "Project Genesis V2"
     report = json.loads((generated_run / "report.json").read_text())
-    expected = report["partitions"][2]
-    assert [m.value for m in app.metric] == [str(expected["labeled_windows"]),
-        f"{expected['accuracy_on_labeled_windows']:.2%}", str(expected["predicted_count"]),
-        str(expected["predicted_count"]-expected["labeled_windows"])]
+    assert [m.value for m in app.metric] == headline_metrics(report, "test")
     assert len(app.get("vega_lite_chart")) == 1
     evaluation = app.dataframe[0].value.to_dict("records")
     assert [r["モデル"] for r in evaluation] == ["GRU", "学習多数派", "1本モメンタム"]
     assert all(r["ラベル付き評価件数"] == "145" and r["正解率"] != "未評価" for r in evaluation)
-    conditions = app.dataframe[2].value.to_dict("records")
+    conditions = app.dataframe[3].value.to_dict("records")
     assert [p["区間"] for p in conditions] == ["学習", "検証", "テスト"]
     assert all(p["推論件数"] == 161 and p["ラベル付き評価件数"] == 145 for p in conditions)
     captions = " ".join(c.value for c in app.caption)
     assert "モデル実装版 0.1.0" in captions and "入力窓 32 本" in captions and "4時間先ラベル" in captions
     app.selectbox(key="partition").set_value("validation").run()
-    assert not app.exception and app.metric[1].value == f"{report['partitions'][1]['accuracy_on_labeled_windows']:.2%}"
+    assert not app.exception and [m.value for m in app.metric] == headline_metrics(report, "validation")
     assert snapshot(generated_run) == before
 
 
@@ -201,6 +210,48 @@ def test_page_displays_errors_without_tracebacks_or_stale_metrics(generated_run,
     assert len(app.metric) == 0 and len(app.dataframe) == 0
 
 
+def test_generated_pnl_table_uses_the_simulation_and_names_the_unit(generated_run):
+    run = load_dashboard_run(generated_run)
+    assert run.periods["test"]["labeled_windows"] == 145
+    table = run.pnl_table("test")
+    stored = next(part for part in run.report["offline_pnl"]["partitions"] if part["partition"] == "test")
+    assert run.report["offline_pnl"]["price_unit"] == "人工単位"
+    assert [row["方式"] for row in table] == ["GRU", "学習多数派", "1本モメンタム", "取引なし"]
+    assert all(row["判断時刻数"] == stored["decision_count"] == 161 for row in table)
+    assert table[-1]["新規約定"] == table[-1]["決済"] == table[-1]["未決済"] == 0
+    assert table[-1]["控除前の実現損益（人工単位）"] == table[-1]["控除後の実現損益（人工単位）"] == 0
+    for row, name in zip(table, ("gru", "train_majority", "momentum", "no_trade")):
+        item = stored["methods"][name]
+        assert row["新規約定"] == item["entry_fills"] == item["settled_count"]+item["unsettled_count"]
+        assert row["未決済"] == item["unsettled_count"]
+        assert row["控除前の実現損益（人工単位）"] == item["realized_pnl_before_costs"]
+        assert row["控除後の実現損益（人工単位）"] == item["realized_pnl_after_costs"]
+    app = app_at(generated_run)
+    shown = app.dataframe[2].value.to_dict("records")
+    assert shown == table
+    assert app.dataframe[0].value.to_dict("records")[0]["ラベル付き評価件数"] == "145"
+    captions = " ".join(c.value for c in app.caption)
+    assert "判断時刻 161 件" in captions and "人工単位" in captions and "実現損益には含めていません" in captions
+
+
+def test_old_json_without_pnl_keeps_classification_and_says_so(generated_run, tmp_path):
+    legacy = tmp_path / "legacy"
+    shutil.copytree(generated_run, legacy)
+    report = json.loads((legacy / "report.json").read_text())
+    report.pop("offline_pnl")
+    write_fixture(legacy, "report.json", report)
+    run = load_dashboard_run(legacy)
+    assert run.pnl_table("test") is None
+    assert run.evaluations("test")[0]["ラベル付き評価件数"] == "145"
+    app = app_at(legacy)
+    assert not app.exception and not app.error
+    accuracy = run.periods["test"]["accuracy_on_labeled_windows"]
+    assert [m.value for m in app.metric] == [f"{accuracy:.2%}", "145", "なし", "なし"]
+    assert [row["モデル"] for row in app.dataframe[0].value.to_dict("records")] == ["GRU", "学習多数派", "1本モメンタム"]
+    assert len(app.dataframe) == 3
+    assert "損益結果なし" in " ".join(c.value for c in app.caption)
+
+
 def test_viewer_can_run_without_importing_torch_or_v1(generated_run, tmp_path):
     code = '''
 import importlib.abc,sys
@@ -213,7 +264,7 @@ from streamlit.testing.v1 import AppTest
 a=AppTest.from_file(sys.argv[1],default_timeout=25).run()
 a.text_input(key='run_directory').set_value(sys.argv[2]).run()
 assert not a.exception and not a.error
-assert a.metric[0].value=='145'
+assert a.metric[1].value=='145' and a.metric[2].value=='161'
 assert not any(n in sys.modules for n in ('torch','fx_trader','MetaTrader5'))
 print('read_only_viewer_passed')
 '''

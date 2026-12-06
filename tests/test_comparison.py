@@ -184,7 +184,7 @@ def test_cli_json_is_visible_in_model_comparison_screen_without_modifying_artifa
     for i, model in enumerate(MODELS):
         actual = [[matrix[i]["0→0"], matrix[i]["0→1"]], [matrix[i]["1→0"], matrix[i]["1→1"]]]
         assert actual == report["model_comparison"]["partitions"][2]["models"][model]["confusion_matrix_true_by_predicted"]
-    assert [m.value for m in app.metric][::2] == ["145", "161"]
+    assert app.metric[1].value == "145" and app.metric[2].value == "161"
     assert "同じUTC時刻・正解ラベルの 145 件" in " ".join(c.value for c in app.caption)
     assert {p.relative_to(comparison_run): p.read_bytes() for p in comparison_run.rglob("*") if p.is_file()} == before
 
