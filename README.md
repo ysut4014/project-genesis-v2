@@ -69,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { throw "人工デモの生成に失敗しました。"
 
 画面上部の **B・稼働状況** では、固定サンプルの運用状態、資金状況、保有ポジション、異常履歴を確認できます。「デモ表示」の画面で、MT5への接続や発注は行いません。Aに戻ると、選んでいた区間と出力フォルダーが保持されます。
 
-画面上部の **C・データ品質** は、`inspect-saved-csv` が書いた検査JSONを表示します。この画面はCSVを読み直さず、学習、損益計算、発注も行いません。欠損のない標準576本では、学習・検証・テストの各区間が**推論窓161件**、**分類の評価対象145件**です。価格が空欄の行、欠測したM15、欠損件数は0です。
+画面上部の **C・データ品質** は、`inspect-saved-csv` が書いた検査JSONを表示します。同じ画面の **オフライン損益比較** は、`backtest-saved-csv` が書いたJSONを、検査JSONと照合してから表示します。この画面はCSVを読み直さず、学習、損益計算、発注も行いません。欠損のない標準576本では、学習・検証・テストの各区間が**推論窓161件**、**分類の評価対象145件**です。価格が空欄の行、欠測したM15、欠損件数は0です。
 
 次の例は、人工の576本をCSVにして検査し、結果をUTF-8のJSONへ保存してからCで開きます。実データの取得はしません。検査の終了コードを確認し、成功したときだけ `Set-Content -Encoding utf8` で保存します。同じパスのJSONがある場合、成功したときだけ上書きします。Windows PowerShell の `>` はUTF-16になるため使いません。2つのUTC時刻は、2001-02-01 00:00 UTCから連続する576本で、193本目（bars[192]）と385本目（bars[384]）の開始です。
 
@@ -241,6 +241,16 @@ $LASTEXITCODE
 
 終了コード0のとき、標準出力はJSONが1個です。`costs` が適用した費用です。`partitions` の各区間は、方式ごとに `decision_count`（判断件数）、`entry_fills`（取引件数）、`realized_pnl_after_costs`（費用控除後の実現損益）、`unsettled_count`（未決済件数）を持ちます。`majority.fit_partition` は `train` です。終了コード1のとき、標準出力は空で、標準エラーのJSON `error` が理由です。ハッシュ不一致は `csv_sha256_mismatch` です。
 
+損益JSONは、検査と同じく終了コード0のときだけUTF-8で保存します。
+
+```powershell
+$backtest = .\.venv\Scripts\python.exe -m project_genesis_v2 backtest-saved-csv --csv artifacts\artificial-usdjpy-m15.csv --report artifacts\quality-inspect.json
+if ($LASTEXITCODE -ne 0) { throw "保存済みCSVの損益評価に失敗しました。" }
+Set-Content -Path artifacts\quality-backtest.json -Value $backtest -Encoding utf8
+```
+
+C・データ品質で、検査JSONに `artifacts\quality-inspect.json`、バックテストJSONに `artifacts\quality-backtest.json` を指定します。SHA-256と検証・テストの開始UTCが一致すると、**オフライン損益比較** に費用条件、CSVのSHA-256、学習多数派・1本モメンタム・取引なしの判断件数、取引件数、費用控除後の実現損益、未決済件数が出ます。「損益の区間」で学習・検証・テストを切り替えます。ハッシュか区間境界が違うときは理由を表示し、その損益を同じCSVの結果としては出しません。バックテストJSONを空にすると、検査JSONの品質表示だけが残ります。
+
 
 
 ## 回帰試験の保証範囲
@@ -264,6 +274,7 @@ V1納品基準は`34d9b47534f6f05696987bf420f1904cb63a2b11`、固定ZIPのSHA-25
 | `src/project_genesis_v2/comparison.py`・`tests/test_comparison.py` | 学習専用多数派・1本モメンタム・共通145件の集計と結合回帰 |
 | `src/project_genesis_v2/trading.py`・`tests/test_trading.py` | 買いのみ・最大1ポジションのオフライン損益。実発注はしない |
 | `dashboard.py`・`src/project_genesis_v2/dashboard_view.py` | 閲覧専用Streamlit入口・1画面の表示 |
+| `src/project_genesis_v2/quality_view.py`・`quality_data.py`・`tests/test_quality_dashboard.py` | C・データ品質。検査JSONの欠損と、SHA-256と区間境界が一致したバックテストJSONのオフライン損益を表示する。CSVの再計算はしない |
 | `src/project_genesis_v2/dashboard_data.py`・`tests/test_dashboard.py` | JSON照合・UTC結合・欠測表示・画面とエラーの回帰 |
 | `requirements-dashboard.txt` | 学習コアから分けた画面用依存 |
 | `tests/conftest.py`・`test_data.py`・`test_learning.py`・`test_artifact_and_cli.py` | 人工fixtureと直接回帰 |

@@ -1,7 +1,7 @@
 """Launch with: python -m streamlit run dashboard.py -- --run-directory PATH
 
 The page opens on A. B is a fixed sample and does not use this directory.
-C reads one JSON file written by inspect-saved-csv and does not rerun that check.
+C reads JSON written by inspect-saved-csv and backtest-saved-csv and does not rerun either command.
 """
 import argparse
 from pathlib import Path
