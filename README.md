@@ -221,7 +221,16 @@ $LASTEXITCODE
 
 `--price-type` は `bid`、`ask`、`mid` です。`--source` は出所のラベルです。`--validation-start` と `--test-start` は検証区間とテスト区間の開始UTCで、15分足の開始時刻だけを受けます。上の2時刻は、2001-02-01 00:00 UTCから連続する576本で、193本目（bars[192]）と385本目（bars[384]）の開始です。別のファイルでは、その範囲内のUTCを指定します。
 
-成功時の標準出力は1個のJSONです。`missing_field_count` は価格が空欄の行数、`absent_slot_count` は行と行の間に無いM15の数、`missing_count` はその合計です。`partitions` の各区間は `inference_windows`（推論窓数）と `evaluation_count`（分類の評価対象件数）を持ちます。列の過不足、不正なOHLC、UTCのM15でない時刻、重複、逆順は、理由を標準エラーのJSON `error` に書き、終了コード1で停止します。
+成功時の標準出力は1個のJSONです。`missing_field_count` は価格が空欄の行数、`absent_slot_count` は行と行の間に無いM15の数、`missing_count` はその合計です。`csv_sha256` は、検査で読んだCSVファイルの生バイト列のSHA-256です。`partitions` の各区間は `inference_windows`（推論窓数）と `evaluation_count`（分類の評価対象件数）を持ちます。列の過不足、不正なOHLC、UTCのM15でない時刻、重複、逆順は、理由を標準エラーのJSON `error` に書き、終了コード1で停止します。
+
+検査JSONに記録されたバイト列と、いまのCSVファイルが同じかは次のコマンドで照合します。CSVは価格として読み直さず、ファイルの生バイト列のSHA-256を `csv_sha256` と比べます。確認できるのは、検査したときのCSVと今のファイルのバイト一致です。価格の再計算、欠損の再集計、学習、損益計算、発注はしません。
+
+```powershell
+.\.venv\Scripts\python.exe -m project_genesis_v2 verify-saved-csv --csv artifacts\artificial-usdjpy-m15.csv --report artifacts\quality-inspect.json
+$LASTEXITCODE
+```
+
+終了コード0のとき、標準出力は一致した `csv_sha256` を含むJSONが1個です。終了コード1のとき、標準エラーのJSON `error` が理由です。`csv_sha256_mismatch` はバイト列が違うとき、`csv_sha256_unrecorded` は項目がない過去の検査JSON、`csv_sha256_invalid` は記録されたハッシュの形式が違うとき、`invalid_json` は壊れたJSON、`csv_file_required` と `report_file_required` はファイルがないときです。
 
 
 
@@ -238,10 +247,10 @@ V1納品基準は`34d9b47534f6f05696987bf420f1904cb63a2b11`、固定ZIPのSHA-25
 | ファイル | 担当 |
 | --- | --- |
 | `src/project_genesis_v2/data.py` | 人工M15、UTC分割、連続入力窓、区間内4時間先ラベルと除外理由 |
-| `src/project_genesis_v2/saved_csv.py`・`tests/test_saved_csv.py` | 保存済みUSD/JPY M15 CSVのオフライン読込、欠損記録、評価対象件数。`inspect-saved-csv` は品質検査のJSONだけを出す |
+| `src/project_genesis_v2/saved_csv.py`・`tests/test_saved_csv.py` | 保存済みUSD/JPY M15 CSVのオフライン読込、欠損記録、評価対象件数。`inspect-saved-csv` は品質検査のJSONだけを出し、`verify-saved-csv` はその `csv_sha256` とCSVの生バイト列を照合する |
 | `src/project_genesis_v2/learning.py` | 学習区間専用の標準化、単方向GRU、学習、ラベル不要の推論 |
 | `src/project_genesis_v2/artifact.py` | state_dict・標準化器・設定の保存と読戻し |
-| `src/project_genesis_v2/pipeline.py`・`__main__.py`・`__init__.py` | 人工実験の実行・集計・CLI・版。保存済みCSVの検査コマンドも同じ入口 |
+| `src/project_genesis_v2/pipeline.py`・`__main__.py`・`__init__.py` | 人工実験の実行・集計・CLI・版。保存済みCSVの検査とバイト照合のコマンドも同じ入口 |
 | `src/project_genesis_v2/comparison.py`・`tests/test_comparison.py` | 学習専用多数派・1本モメンタム・共通145件の集計と結合回帰 |
 | `src/project_genesis_v2/trading.py`・`tests/test_trading.py` | 買いのみ・最大1ポジションのオフライン損益。実発注はしない |
 | `dashboard.py`・`src/project_genesis_v2/dashboard_view.py` | 閲覧専用Streamlit入口・1画面の表示 |

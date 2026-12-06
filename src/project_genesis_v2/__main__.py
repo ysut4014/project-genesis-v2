@@ -3,15 +3,18 @@ import json
 import sys
 from datetime import datetime
 
-from .saved_csv import _utc_m15, inspect_saved_csv_file
+from .saved_csv import _utc_m15, inspect_saved_csv_file, verify_saved_csv_fingerprint
 
 INSPECT_COMMAND = "inspect-saved-csv"
+VERIFY_COMMAND = "verify-saved-csv"
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args[:1] == [INSPECT_COMMAND]:
         return _inspect_saved_csv(args[1:])
+    if args[:1] == [VERIFY_COMMAND]:
+        return _verify_saved_csv(args[1:])
     return _run_demo(args)
 
 
@@ -20,7 +23,8 @@ def _run_demo(argv):
 
     parser = argparse.ArgumentParser(
         description="Artificial-only CPU GRU experiment; NEW output directory required.",
-        epilog="Saved CSV inspection: python -m project_genesis_v2 inspect-saved-csv --help",
+        epilog="Saved CSV: python -m project_genesis_v2 inspect-saved-csv --help; "
+               "python -m project_genesis_v2 verify-saved-csv --help",
     )
     parser.add_argument("--output-directory", required=True)
     parser.add_argument("--condition", default="baseline", choices=["baseline", "up", "down", "flat"])
@@ -61,6 +65,27 @@ def _inspect_saved_csv(argv):
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1
     print(json.dumps(report, allow_nan=False))
+    return 0
+
+
+def _verify_saved_csv(argv):
+    parser = argparse.ArgumentParser(
+        prog=f"project_genesis_v2 {VERIFY_COMMAND}",
+        description="Compare a saved CSV's raw bytes with csv_sha256 in an inspection JSON. "
+                    "Does not parse the CSV, download, fit, calculate profit, or place orders.",
+    )
+    parser.add_argument("--csv", required=True)
+    parser.add_argument("--report", required=True)
+    args = parser.parse_args(argv)
+    try:
+        digest = verify_saved_csv_fingerprint(args.csv, args.report)
+    except KeyboardInterrupt:
+        print(json.dumps({"error": "interrupted"}), file=sys.stderr)
+        return 130
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 1
+    print(json.dumps({"csv_sha256": digest}, allow_nan=False))
     return 0
 
 

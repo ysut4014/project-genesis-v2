@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
+import json
 import math
 from pathlib import Path
+import re
 
 from .data import (
     FEATURES, STEP, Bar, _check_rows, check_time, features, label_windows, make_windows, split_m15,
@@ -194,3 +196,38 @@ def inspect_saved_csv_file(path, *, price_type, source, validation_start, test_s
     report["absent_slot_count"] = len(saved.absent_slots)
     report["missing_count"] = report["missing_field_count"] + report["absent_slot_count"]
     return report
+
+
+def verify_saved_csv_fingerprint(csv_path, report_path):
+    """Hash the CSV bytes and compare them with ``csv_sha256``. Does not parse the CSV."""
+    csv_path = Path(csv_path)
+    report_path = Path(report_path)
+    if not csv_path.is_file():
+        raise ValueError("csv_file_required")
+    if not report_path.is_file():
+        raise ValueError("report_file_required")
+    try:
+        raw = csv_path.read_bytes()
+    except OSError:
+        raise ValueError("csv_file_required") from None
+    try:
+        text = report_path.read_bytes()
+    except OSError:
+        raise ValueError("report_file_required") from None
+    def invalid_constant(_value):
+        raise ValueError("nonfinite_json")
+    try:
+        data = json.loads(text.decode("utf-8-sig"), parse_constant=invalid_constant)
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("invalid_json") from None
+    if type(data) is not dict:
+        raise ValueError("invalid_json")
+    if "csv_sha256" not in data:
+        raise ValueError("csv_sha256_unrecorded")
+    recorded = data["csv_sha256"]
+    if type(recorded) is not str or re.fullmatch(r"[0-9a-f]{64}", recorded) is None:
+        raise ValueError("csv_sha256_invalid")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != recorded:
+        raise ValueError("csv_sha256_mismatch")
+    return digest
