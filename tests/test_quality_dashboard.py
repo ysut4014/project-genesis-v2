@@ -306,3 +306,105 @@ def test_quality_screen_shows_csv_identity_and_opens_older_json(tmp_path):
     with pytest.raises(QualityDataError) as error:
         load_quality_report(bad)
     assert error.value.code == "format_mismatch" and "validation_start < test_start" in str(error.value)
+
+
+METHOD_LABELS = {"train_majority": "学習多数派", "momentum": "1本モメンタム", "no_trade": "取引なし"}
+
+
+def backtest_json(tmp_path, csv_path, report_path):
+    child = subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "backtest-saved-csv",
+         "--csv", str(csv_path), "--report", str(report_path)],
+        capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0 and child.stdout and child.stderr == "", child.stderr
+    path = tmp_path / "backtest.json"
+    path.write_text(child.stdout, encoding="utf-8")
+    return path, json.loads(child.stdout)
+
+
+def frames_with(app, column):
+    return [frame.value.to_dict("records") for frame in app.dataframe if column in frame.value.columns]
+
+
+def pnl_rows(block):
+    return [{"方式": METHOD_LABELS[name], "判断件数": item["decision_count"],
+             "取引件数": item["entry_fills"], "費用控除後の実現損益": item["realized_pnl_after_costs"],
+             "未決済件数": item["unsettled_count"]}
+            for name, item in ((name, block["methods"][name]) for name in (
+                "train_majority", "momentum", "no_trade"))]
+
+
+def test_quality_screen_shows_aligned_saved_csv_backtest(tmp_path):
+    bars = artificial_m15()
+    inspect_path, inspection = inspect_json(tmp_path, bars, "screen", "bid", "artificial_csv_fixture")
+    backtest_path, backtest = backtest_json(tmp_path, tmp_path / "screen.csv", inspect_path)
+    assert backtest["csv_sha256"] == inspection["csv_sha256"]
+    assert backtest["majority"]["fit_partition"] == "train"
+    by_partition = {part["partition"]: part for part in backtest["partitions"]}
+    assert by_partition["train"]["methods"]["momentum"]["realized_pnl_after_costs"] != (
+        by_partition["test"]["methods"]["momentum"]["realized_pnl_after_costs"])
+
+    app = screen_with(inspect_path)
+    assert not app.exception and not app.error
+    assert any(item.value == "欠損なし" for item in app.caption)
+    assert len(app.dataframe) == 2
+    assert any("バックテストJSON未指定" in item.value for item in app.caption)
+
+    app.text_input(key="quality_backtest_json").set_value(str(backtest_path)).run()
+    assert not app.exception and not app.error
+    assert any(backtest["csv_sha256"] in item.value for item in app.caption)
+    assert frames_with(app, "往復費用") == [[{
+        "数量": backtest["costs"]["quantity"], "スプレッド": backtest["costs"]["spread"],
+        "スリッページ": backtest["costs"]["slippage"],
+        "約定ごとの手数料": backtest["costs"]["commission_per_fill"],
+        "保有本数": backtest["costs"]["hold_bars"], "往復費用": backtest["costs"]["round_trip_cost"]}]]
+    assert app.selectbox(key="quality_pnl_partition").value == "test"
+    assert frames_with(app, "方式") == [pnl_rows(by_partition["test"])]
+    flat = frames_with(app, "方式")[0][-1]
+    assert flat["方式"] == "取引なし"
+    assert flat["取引件数"] == flat["未決済件数"] == flat["費用控除後の実現損益"] == 0
+    assert len({row["判断件数"] for row in frames_with(app, "方式")[0]}) == 1
+
+    for name in ("train", "validation"):
+        app.selectbox(key="quality_pnl_partition").set_value(name).run()
+        assert not app.exception and not app.error
+        assert frames_with(app, "方式") == [pnl_rows(by_partition[name])]
+        assert {item.label: item.value for item in app.metric}["出所"] == inspection["source"]
+
+    same_instant = json.loads(backtest_path.read_text(encoding="utf-8"))
+    same_instant["validation_start"] = bars[192].timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+    same_instant["test_start"] = bars[384].timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+    zoned = tmp_path / "zoned.json"
+    zoned.write_text(json.dumps(same_instant), encoding="utf-8")
+    app.text_input(key="quality_backtest_json").set_value(str(zoned)).run()
+    assert not app.exception and not app.error
+    assert frames_with(app, "方式") == [pnl_rows(by_partition[app.selectbox(key="quality_pnl_partition").value])]
+
+    mismatched = json.loads(backtest_path.read_text(encoding="utf-8"))
+    mismatched["csv_sha256"] = "0" * 64
+    hash_path = tmp_path / "hash-mismatch.json"
+    hash_path.write_text(json.dumps(mismatched), encoding="utf-8")
+    app.text_input(key="quality_backtest_json").set_value(str(hash_path)).run()
+    assert not app.exception
+    assert "saved_csv_backtest_mismatch" in app.error[0].value and "csv_sha256_mismatch" in app.error[0].value
+    assert frames_with(app, "方式") == [] and frames_with(app, "往復費用") == []
+    assert {item.label: item.value for item in app.metric}["出所"] == inspection["source"]
+    assert app.dataframe[0].value.to_dict("records") == identity_records(inspection)
+
+    mismatched["csv_sha256"] = backtest["csv_sha256"]
+    mismatched["validation_start"] = bars[128].timestamp.isoformat()
+    bound_path = tmp_path / "bound-mismatch.json"
+    bound_path.write_text(json.dumps(mismatched), encoding="utf-8")
+    app.text_input(key="quality_backtest_json").set_value(str(bound_path)).run()
+    assert "validation_start_mismatch" in app.error[0].value
+    assert frames_with(app, "方式") == []
+    assert app.dataframe[1].value.to_dict("records")[0]["区間"] == "学習"
+
+    legacy = tmp_path / "legacy-inspection.json"
+    older = json.loads(inspect_path.read_text(encoding="utf-8"))
+    older.pop("csv_sha256")
+    legacy.write_text(json.dumps(older), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(legacy)).run()
+    assert "csv_sha256_unrecorded" in app.error[0].value
+    assert frames_with(app, "方式") == []
+    assert app.dataframe[0].value.to_dict("records")[0]["CSVのSHA-256"] == "未記録"
