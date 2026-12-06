@@ -69,6 +69,33 @@ if ($LASTEXITCODE -ne 0) { throw "人工デモの生成に失敗しました。"
 
 画面上部の **B・稼働状況** では、固定サンプルの運用状態、資金状況、保有ポジション、異常履歴を確認できます。「デモ表示」の画面で、MT5への接続や発注は行いません。Aに戻ると、選んでいた区間と出力フォルダーが保持されます。
 
+画面上部の **C・データ品質** は、`inspect-saved-csv` が書いた検査JSONを表示します。この画面はCSVを読み直さず、学習、損益計算、発注も行いません。欠損のない標準576本では、学習・検証・テストの各区間が**推論窓161件**、**分類の評価対象145件**です。価格が空欄の行、欠測したM15、欠損件数は0です。
+
+次の例は、人工の576本をCSVにして検査し、結果をUTF-8のJSONへ保存してからCで開きます。実データの取得はしません。検査の終了コードを確認し、成功したときだけ `Set-Content -Encoding utf8` で保存します。同じパスのJSONがある場合、成功したときだけ上書きします。Windows PowerShell の `>` はUTF-16になるため使いません。2つのUTC時刻は、2001-02-01 00:00 UTCから連続する576本で、193本目（bars[192]）と385本目（bars[384]）の開始です。
+
+```powershell
+New-Item -ItemType Directory -Force artifacts | Out-Null
+.\.venv\Scripts\python.exe -c @'
+import csv
+from pathlib import Path
+from project_genesis_v2.data import artificial_m15
+path = Path('artifacts/artificial-usdjpy-m15.csv')
+with path.open('w', encoding='utf-8', newline='') as handle:
+    writer = csv.writer(handle)
+    writer.writerow(['timestamp', 'open', 'high', 'low', 'close'])
+    for bar in artificial_m15():
+        stamp = bar.timestamp.strftime('%Y-%m-%dT%H:%M:%SZ')
+        writer.writerow([stamp, bar.open, bar.high, bar.low, bar.close])
+print(path.resolve())
+'@
+if ($LASTEXITCODE -ne 0) { throw "人工CSVの作成に失敗しました。" }
+$inspection = .\.venv\Scripts\python.exe -m project_genesis_v2 inspect-saved-csv --csv artifacts\artificial-usdjpy-m15.csv --price-type bid --source artificial_m15 --validation-start 2001-02-03T00:00:00Z --test-start 2001-02-05T00:00:00Z
+if ($LASTEXITCODE -ne 0) { throw "保存済みCSVの検査に失敗しました。" }
+Set-Content -Path artifacts\quality-inspect.json -Value $inspection -Encoding utf8
+```
+
+上のStreamlitを起動し、ブラウザーで画面を開いたまま、上部の **C・データ品質** を選びます。「検査JSON」に `artifacts\quality-inspect.json` と入力して Enter を押します。相対パスはリポジトリのルートが基準です。出所は `artificial_m15`、価格種別は `bid` です。価格が空欄の行、欠測したM15、欠損件数は0で、区間の表は学習・検証・テストとも推論窓161件、分類の評価対象145件です。
+
 - **モデル比較**：選択した学習／検証／テスト区間で、GRU・学習多数派・1本モメンタムの評価件数・正解率・正解／予測それぞれのクラス別件数・混同行列を表示します。比較結果のない旧JSONは基準モデルを「未評価」とし、値を補いません。
 - **時系列**：人工終値とGRUスコアを、基準足の開始＋15分という確定仮定時刻で同じUTC軸へ対応付けます。ツールチップには足開始UTCも残します。ウォームアップ31本のスコアは空白のままです。欠測・時刻欠落で線を切り、補間・0埋めはしません。区間末尾のラベルなし16件も推論スコアは表示します。
 - **検証条件**：人工データ区分、モデル実装版・PyTorch版・重みhash、3区間のUTC範囲、入力窓32本・隠れ次元32・4時間先16本、推論件数とラベル付き評価件数を表示します。仮説や運用許可の状態は変更しません。
