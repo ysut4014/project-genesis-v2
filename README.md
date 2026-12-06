@@ -54,22 +54,26 @@ Get-Content artifacts\gru-demo\report.json -Raw
 
 ## 閲覧専用ダッシュボード
 
-上記のセットアップ後、次の順で実行します。画面だけの依存は`requirements-dashboard.txt`（Streamlit 1.68.0／Altair 5.5.0）に分けています。すでに開発用依存を導入した場合、最初のpipコマンドは省略できます。
+上記のセットアップ後、リポジトリのルートで人工データを生成し、その出力を指定してStreamlitを起動します。`requirements-dev.txt`をインストール済みなら、最初のコマンドは省略できます。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dashboard.txt
 .\.venv\Scripts\python.exe -m project_genesis_v2 --output-directory artifacts\gru-dashboard-demo
-$LASTEXITCODE
+if ($LASTEXITCODE -ne 0) { throw "人工デモの生成に失敗しました。" }
 .\.venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1 --server.port 8512 --server.headless true --server.fileWatcherType none --browser.gatherUsageStats false -- --run-directory artifacts\gru-dashboard-demo
 ```
 
-CLIの終了コード0を確認し、ブラウザーで **http://127.0.0.1:8512** を開きます。終了は起動したPowerShellでCtrl+C。ポートが使用中なら別ポートを指定し、そのURLへアクセスしてください。出力先が既存の場合はCLIが停止するため、新しい名前へ変えて画面の`--run-directory`も合わせます。画面上のフォルダー欄でも切替できます。相対パスはこのREADMEのあるフォルダーが基準です。依存取得以外の実行はローカルで、V1・口座・MT5は使いません。
+起動したら、ブラウザーで [http://127.0.0.1:8512](http://127.0.0.1:8512) を開きます。終了するには、起動したPowerShellで `Ctrl+C` を押します。ポートが使用中なら `--server.port` とURLのポート番号を合わせて変更してください。出力先がすでにある場合は、未作成の名前を `--output-directory` と `--run-directory` の両方に指定します。画面上のフォルダー欄でも切り替えられます。相対パスはリポジトリのルートが基準です。
+
+最初に **A・ダッシュボード** が開きます。「対象区間」で学習・検証・テストを切り替えます。標準の人工データでは、各区間の**分類評価は145件**で、正解ラベルがある時刻を集計します。**損益判断は161件**で、正解ラベルがない末尾16件も、判断時点で入力が揃っていれば含めます。損益判断の件数は約定件数とは別です。
+
+画面上部の **B・稼働状況** では、固定サンプルの運用状態、資金状況、保有ポジション、異常履歴を確認できます。「デモ表示」の画面で、MT5への接続や発注は行いません。Aに戻ると、選んでいた区間と出力フォルダーが保持されます。
 
 - **モデル比較**：選択した学習／検証／テスト区間で、GRU・学習多数派・1本モメンタムの評価件数・正解率・正解／予測それぞれのクラス別件数・混同行列を表示します。比較結果のない旧JSONは基準モデルを「未評価」とし、値を補いません。
 - **時系列**：人工終値とGRUスコアを、基準足の開始＋15分という確定仮定時刻で同じUTC軸へ対応付けます。ツールチップには足開始UTCも残します。ウォームアップ31本のスコアは空白のままです。欠測・時刻欠落で線を切り、補間・0埋めはしません。区間末尾のラベルなし16件も推論スコアは表示します。
 - **検証条件**：人工データ区分、モデル実装版・PyTorch版・重みhash、3区間のUTC範囲、入力窓32本・隠れ次元32・4時間先16本、推論件数とラベル付き評価件数を表示します。仮説や運用許可の状態は変更しません。
 
-画面は保存済み`report.json`・`artificial-m15.json`・`predictions.json`・`model/metadata.json`だけを読みます。学習・再推論・モデル重みの読込・成果物の書換えは行いません。CLIの`report.json`へ追加した`format_version=1`、`model_version`、重みhashと3つのJSONのSHA-256で内容の対応を確認します。hashは内容照合であり、実行の一意性や真正性の証明ではありません。画面は`weights.pt`自体のhashを再計算しません。
+Aは保存済み`report.json`・`artificial-m15.json`・`predictions.json`・`model/metadata.json`を読みます。学習・再推論・モデル重みの読込・成果物の書換えは行いません。CLIの`report.json`へ追加した`format_version=1`、`model_version`、重みhashと3つのJSONのSHA-256で内容の対応を確認します。hashは内容照合であり、実行の一意性や真正性の証明ではありません。画面は`weights.pt`自体のhashを再計算しません。
 
 | 画面のエラー | 確認する箇所 |
 | --- | --- |
@@ -80,6 +84,8 @@ CLIの終了コード0を確認し、ブラウザーで **http://127.0.0.1:8512*
 | `read_error` | 表示されたファイルの読取権限など。昇格や自動再試行は行わない |
 
 エラー時は理由を表示して結果の描画を止めます。最後に正常表示した値を現在の結果として残しません。画面を開くだけでデモを再実行することはありません。
+
+GitHub Actionsでは、`main` 向けのプルリクエストと `main` へのpushで、[Windows／Python 3.11のワークフロー](.github/workflows/pytest.yml)が `python -m pytest -q` を実行します。
 
 ## 人工M15の3方式比較
 
