@@ -1,11 +1,14 @@
 import csv
+import json
+import subprocess
+import sys
 from datetime import timedelta
 
 import pytest
 
 from project_genesis_v2.data import STEP, label_windows, make_windows, split_m15
 from project_genesis_v2.saved_csv import (
-    COLUMNS, inspect_saved_m15, load_saved_usdjpy_m15,
+    COLUMNS, inspect_saved_csv_file, inspect_saved_m15, load_saved_usdjpy_m15,
 )
 import project_genesis_v2.saved_csv as saved_csv
 
@@ -212,6 +215,113 @@ def test_header_and_provenance_are_required(bars, tmp_path):
         load_saved_usdjpy_m15(extra, price_type="bid", source="  ")
     with pytest.raises(ValueError, match="csv_file_required"):
         load_saved_usdjpy_m15(tmp_path / "missing.csv", price_type="bid", source="local_file")
+
+
+def inspect_command(path, bars, price_type="bid", source="artificial_csv_fixture"):
+    return subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "inspect-saved-csv",
+         "--csv", str(path), "--price-type", price_type, "--source", source,
+         "--validation-start", bars[192].timestamp.isoformat(),
+         "--test-start", bars[384].timestamp.isoformat()],
+        capture_output=True, text=True, timeout=30)
+
+
+def test_saved_csv_command_reports_clean_artificial_counts(bars, tmp_path):
+    path = tmp_path / "clean.csv"
+    write_csv(path, [cells(bar) for bar in bars])
+    child = inspect_command(path, bars)
+    assert child.returncode == 0, child.stderr
+    assert child.stderr == ""
+    report = json.loads(child.stdout)
+    direct = inspect_saved_csv_file(
+        path, price_type="bid", source="artificial_csv_fixture",
+        validation_start=bars[192].timestamp, test_start=bars[384].timestamp)
+    assert report == direct
+    assert report["missing_count"] == report["missing_field_count"] == report["absent_slot_count"] == 0
+    assert [(row["partition"], row["inference_windows"], row["evaluation_count"])
+            for row in report["partitions"]] == [
+                ("train", 161, 145), ("validation", 161, 145), ("test", 161, 145)]
+    assert set(tmp_path.iterdir()) == {path}
+
+
+def test_saved_csv_command_counts_blank_prices_and_absent_slots(bars, tmp_path):
+    kept = []
+    for index, bar in enumerate(bars):
+        if index == 423:
+            continue
+        kept.append(cells(bar, close="") if index in (50, 231) else cells(bar))
+    path = tmp_path / "gapped.csv"
+    write_csv(path, kept)
+    child = inspect_command(path, bars, price_type="mid")
+    assert child.returncode == 0, child.stderr
+    report = json.loads(child.stdout)
+    assert report["missing_field_count"] == 2
+    assert report["absent_slot_count"] == 1
+    assert report["missing_count"] == 3
+    assert [row["evaluation_count"] for row in report["partitions"]] == [
+        row["evaluation_count"] for row in inspect_saved_m15(
+            load_saved_usdjpy_m15(path, price_type="mid", source="artificial_csv_fixture"),
+            validation_start=bars[192].timestamp, test_start=bars[384].timestamp)["partitions"]]
+    assert all(row["inference_windows"] > row["evaluation_count"] for row in report["partitions"])
+    assert all(row["evaluation_count"] < 145 for row in report["partitions"])
+
+
+@pytest.mark.parametrize(("mutate", "reason"), [
+    (lambda rows: rows.__setitem__(0, ["2001-02-01T00:00:00Z", "1", "1", "1", "abc"]), "invalid_ohlc"),
+    (lambda rows: rows.insert(1, rows[0]), "duplicate_or_reversed_time"),
+])
+def test_saved_csv_command_rejects_invalid_input(bars, tmp_path, mutate, reason):
+    rows = [cells(bar) for bar in bars[:4]]
+    mutate(rows)
+    path = tmp_path / "invalid.csv"
+    write_csv(path, rows)
+    child = inspect_command(path, bars)
+    assert child.returncode == 1
+    assert child.stdout == ""
+    assert json.loads(child.stderr) == {"error": reason}
+
+
+def test_saved_csv_command_does_not_import_training(bars, tmp_path):
+    path = tmp_path / "clean.csv"
+    write_csv(path, [cells(bar) for bar in bars])
+    script = tmp_path / "guard.py"
+    script.write_text(
+        "import json, sys, runpy\n"
+        "sys.argv = ['project_genesis_v2', 'inspect-saved-csv', '--csv', sys.argv[1],\n"
+        "            '--price-type', 'bid', '--source', 'artificial_csv_fixture',\n"
+        "            '--validation-start', sys.argv[2], '--test-start', sys.argv[3]]\n"
+        "try:\n"
+        "    runpy.run_module('project_genesis_v2', run_name='__main__')\n"
+        "except SystemExit as exc:\n"
+        "    code = exc.code\n"
+        "else:\n"
+        "    code = None\n"
+        "forbidden = sorted(name for name in sys.modules if name == 'torch'\n"
+        "                   or name.startswith('project_genesis_v2.learning')\n"
+        "                   or name.startswith('project_genesis_v2.pipeline')\n"
+        "                   or name.startswith('project_genesis_v2.trading')\n"
+        "                   or name.startswith('project_genesis_v2.comparison'))\n"
+        "print(json.dumps({'exit': code, 'forbidden': forbidden}), file=sys.stderr)\n",
+        encoding="utf-8")
+    child = subprocess.run(
+        [sys.executable, str(script), str(path), bars[192].timestamp.isoformat(),
+         bars[384].timestamp.isoformat()],
+        capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    assert json.loads(child.stdout)["missing_count"] == 0
+    assert json.loads(child.stderr) == {"exit": 0, "forbidden": []}
+
+
+def test_demo_command_still_requires_an_output_directory():
+    child = subprocess.run([sys.executable, "-m", "project_genesis_v2", "--help"],
+                           capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0
+    assert "--output-directory" in child.stdout
+    assert "--condition" in child.stdout
+    missing = subprocess.run([sys.executable, "-m", "project_genesis_v2"],
+                             capture_output=True, text=True, timeout=30)
+    assert missing.returncode == 2
+    assert "output-directory" in missing.stderr
 
 
 def test_mixed_price_types_stay_distinct(bars, tmp_path):

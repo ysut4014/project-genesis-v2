@@ -160,3 +160,13 @@ def inspect_saved_m15(saved, *, validation_start, test_start):
                                for stamp, fields in saved.missing_fields],
             "absent_slots": [stamp.isoformat() for stamp in saved.absent_slots],
             "partitions": partitions}
+
+
+def inspect_saved_csv_file(path, *, price_type, source, validation_start, test_start):
+    """Count gaps and labeled windows in one saved CSV. No fit, profit, or orders."""
+    saved = load_saved_usdjpy_m15(path, price_type=price_type, source=source)
+    report = inspect_saved_m15(saved, validation_start=validation_start, test_start=test_start)
+    report["missing_field_count"] = len(saved.missing_fields)
+    report["absent_slot_count"] = len(saved.absent_slots)
+    report["missing_count"] = report["missing_field_count"] + report["absent_slot_count"]
+    return report
