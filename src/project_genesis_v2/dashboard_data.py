@@ -6,12 +6,18 @@ import json
 import math
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 from .comparison import MODELS, MODEL_LABELS, RULES, classification_metrics, majority_from_counts
+from .data import Bar, Partition, make_windows
+from .trading import TRADING_METHODS, decision_rows, simulate_shared
 
 STEP = timedelta(minutes=15)
 PARTITIONS = ("train", "validation", "test")
 PARTITION_LABELS = {"train": "学習", "validation": "検証", "test": "テスト"}
+PNL_LABELS = {**MODEL_LABELS, "no_trade": "取引なし"}
+PNL_FIELDS = ("entry_fills", "settled_count", "unsettled_count",
+              "realized_pnl_before_costs", "realized_pnl_after_costs")
 JSON_FILES = ("artificial-m15.json", "predictions.json", "model/metadata.json")
 
 
@@ -126,6 +132,23 @@ class DashboardRun:
                  "1→0": matrix[1][0], "1→1": matrix[1][1]}
                 for name in MODELS for matrix in (models[name]["confusion_matrix_true_by_predicted"],)]
 
+    def pnl_table(self, partition):
+        """Four methods from the stored simulation. Missing data stays missing."""
+        require(partition in PARTITIONS, "表示区間")
+        block = self.report.get("offline_pnl")
+        if block is None:
+            return None
+        part = next(item for item in block["partitions"] if item["partition"] == partition)
+        rows = []
+        for name in TRADING_METHODS:
+            item = part["methods"][name]
+            rows.append({"方式": PNL_LABELS[name], "判断時刻数": part["decision_count"],
+                         "新規約定": item["entry_fills"], "決済": item["settled_count"],
+                         "未決済": item["unsettled_count"],
+                         "控除前の実現損益（人工単位）": item["realized_pnl_before_costs"],
+                         "控除後の実現損益（人工単位）": item["realized_pnl_after_costs"]})
+        return rows
+
 
 def validate_comparison(report, periods, bars, predictions):
     if "model_comparison" not in report:  # Legacy output: never fabricate baseline results.
@@ -175,6 +198,50 @@ def validate_comparison(report, periods, bars, predictions):
         require(models["gru"]["class_counts"] == part["class_counts"]
                 and models["gru"]["accuracy"] == part["accuracy_on_labeled_windows"]
                 and models["gru"]["confusion_matrix_true_by_predicted"] == part["confusion_matrix_true_by_predicted"], "既存GRU評価との対応")
+
+
+def validate_offline_pnl(report, periods, bars, predictions, hypothesis):
+    """Absent on old JSON. Present output must match the current simulator."""
+    if "offline_pnl" not in report:
+        return
+    block = report["offline_pnl"]
+    require(type(block) is dict and block.get("format_version") == 1
+            and block.get("price_unit") == "人工単位"
+            and block.get("methods") == list(TRADING_METHODS), "損益形式・人工単位・4方式")
+    parts = block.get("partitions")
+    require(type(parts) is list and len(parts) == 3 and all(type(p) is dict for p in parts)
+            and tuple(p.get("partition") for p in parts) == PARTITIONS, "損益の3区間")
+    majority = majority_from_counts(periods["train"]["class_counts"])
+    for item in parts:
+        name = item["partition"]
+        part = periods[name]
+        methods = item.get("methods")
+        require(count(item.get("decision_count")) and type(methods) is dict
+                and list(methods) == list(TRADING_METHODS), "損益の判断時刻と4方式")
+        built = Partition(name, part["start"], part["end"], tuple(
+            Bar(row["timestamp"], row["open"], row["high"], row["low"], row["price_close"],
+                series=row["series"], complete=row["complete"]) for row in bars[name]))
+        windows = make_windows(built, hypothesis["window_size"])
+        preds = tuple(SimpleNamespace(anchor=p["anchor"], available_at=p["available_at"],
+                                      predicted_class=p["predicted_class"]) for p in predictions[name])
+        try:
+            simulated = simulate_shared(built, decision_rows(built, windows, preds, majority))
+        except ValueError as exc:
+            raise DashboardDataError("format_mismatch", f"形式不一致：オフライン損益（{exc}）") from None
+        require(item["decision_count"] == simulated["gru"]["decision_count"]
+                and all(simulated[method]["decision_count"] == item["decision_count"]
+                        for method in TRADING_METHODS), "4方式の共通判断時刻")
+        for method in TRADING_METHODS:
+            stored, fresh = methods[method], simulated[method]
+            require(type(stored) is dict and set(stored) == set(PNL_FIELDS), "損益の件数と実現損益")
+            require(all(count(stored[key]) for key in PNL_FIELDS[:3])
+                    and stored["entry_fills"] == stored["settled_count"]+stored["unsettled_count"]
+                    and all(number(stored[key]) for key in PNL_FIELDS[3:]), "未決済件数と実現損益の型")
+            require(all(stored[key] == fresh[key] for key in PNL_FIELDS), "保存済み損益と現行シミュレーション")
+            settled = [trade for trade in fresh["trades"] if trade["settled"]]
+            require(fresh["realized_pnl_before_costs"] == sum(trade["gross"] for trade in settled)
+                    and fresh["realized_pnl_after_costs"] == sum(trade["net"] for trade in settled),
+                    "未決済を実現損益から除外")
 
 
 def load_dashboard_run(directory):
@@ -259,7 +326,9 @@ def load_dashboard_run(directory):
             require(row["low"] <= min(row["open"],row["close"]) <= max(row["open"],row["close"]) <= row["high"], "OHLC大小")
         found = [name for name, part in periods.items() if part["start"] <= stamp < part["end"]]
         require(len(found) == 1, "足と区間の対応")
-        bars[found[0]].append({"timestamp": stamp, "close": row["close"] if good else None})
+        bars[found[0]].append({"timestamp": stamp, "series": series, "complete": row["complete"],
+                               "open": row["open"], "high": row["high"], "low": row["low"],
+                               "price_close": row["close"], "close": row["close"] if good else None})
     require(series == scale.get("series"), "人工系列とモデルの対応")
     predictions = docs["predictions.json"]
     require(set(predictions) == set(PARTITIONS), "予測の区間")
@@ -283,4 +352,5 @@ def load_dashboard_run(directory):
             normalized[name].append(row | {"anchor": anchor, "available_at": available})
             previous = anchor
     validate_comparison(report, periods, bars, normalized)
+    validate_offline_pnl(report, periods, bars, normalized, hypothesis)
     return DashboardRun(report, periods, bars, normalized)

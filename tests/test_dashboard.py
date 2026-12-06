@@ -201,6 +201,46 @@ def test_page_displays_errors_without_tracebacks_or_stale_metrics(generated_run,
     assert len(app.metric) == 0 and len(app.dataframe) == 0
 
 
+def test_generated_pnl_table_uses_the_simulation_and_names_the_unit(generated_run):
+    run = load_dashboard_run(generated_run)
+    assert run.periods["test"]["labeled_windows"] == 145
+    table = run.pnl_table("test")
+    stored = next(part for part in run.report["offline_pnl"]["partitions"] if part["partition"] == "test")
+    assert run.report["offline_pnl"]["price_unit"] == "人工単位"
+    assert [row["方式"] for row in table] == ["GRU", "学習多数派", "1本モメンタム", "取引なし"]
+    assert all(row["判断時刻数"] == stored["decision_count"] == 161 for row in table)
+    assert table[-1]["新規約定"] == table[-1]["決済"] == table[-1]["未決済"] == 0
+    assert table[-1]["控除前の実現損益（人工単位）"] == table[-1]["控除後の実現損益（人工単位）"] == 0
+    for row, name in zip(table, ("gru", "train_majority", "momentum", "no_trade")):
+        item = stored["methods"][name]
+        assert row["新規約定"] == item["entry_fills"] == item["settled_count"]+item["unsettled_count"]
+        assert row["未決済"] == item["unsettled_count"]
+        assert row["控除前の実現損益（人工単位）"] == item["realized_pnl_before_costs"]
+        assert row["控除後の実現損益（人工単位）"] == item["realized_pnl_after_costs"]
+    app = app_at(generated_run)
+    shown = app.dataframe[3].value.to_dict("records")
+    assert shown == table
+    assert app.dataframe[0].value.to_dict("records")[0]["ラベル付き評価件数"] == "145"
+    captions = " ".join(c.value for c in app.caption)
+    assert "判断時刻 161 件" in captions and "人工単位" in captions and "実現損益には含めていません" in captions
+
+
+def test_old_json_without_pnl_keeps_classification_and_says_so(generated_run, tmp_path):
+    legacy = tmp_path / "legacy"
+    shutil.copytree(generated_run, legacy)
+    report = json.loads((legacy / "report.json").read_text())
+    report.pop("offline_pnl")
+    write_fixture(legacy, "report.json", report)
+    run = load_dashboard_run(legacy)
+    assert run.pnl_table("test") is None
+    assert run.evaluations("test")[0]["ラベル付き評価件数"] == "145"
+    app = app_at(legacy)
+    assert not app.exception and not app.error
+    assert [row["モデル"] for row in app.dataframe[0].value.to_dict("records")] == ["GRU", "学習多数派", "1本モメンタム"]
+    assert len(app.dataframe) == 3
+    assert "損益結果なし" in " ".join(c.value for c in app.caption)
+
+
 def test_viewer_can_run_without_importing_torch_or_v1(generated_run, tmp_path):
     code = '''
 import importlib.abc,sys

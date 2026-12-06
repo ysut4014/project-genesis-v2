@@ -92,3 +92,11 @@ def render_dashboard(project_root, default_directory="artifacts/gru-dashboard-de
                    "推論件数": p["predicted_count"], "ラベル付き評価件数": p["labeled_windows"]}
                   for name, p in run.periods.items()]
     st.dataframe(conditions, hide_index=True, width="stretch", key="conditions_table")
+    st.subheader(f"オフライン損益 ｜ {PARTITION_LABELS[partition]}")
+    pnl = run.pnl_table(partition)
+    if pnl is None:
+        st.caption("損益結果なし")
+    else:
+        st.dataframe(pnl, hide_index=True, width="stretch", key="pnl_table")
+        st.caption(f"4方式で同じ判断時刻 {pnl[0]['判断時刻数']} 件。分類の評価件数とは別です。"
+                   "単位は人工単位。未決済の保有は件数だけを表示し、実現損益には含めていません。")

@@ -12,6 +12,7 @@ from .comparison import RULES, compare_partition, fit_majority
 from . import __version__
 from .data import STEP, artificial_m15, split_m15, make_windows, label_windows
 from .learning import Hypothesis, fit_classifier, predict
+from .trading import TRADING_METHODS, decision_rows, simulate_shared
 
 
 def write_json(path, value):
@@ -40,6 +41,20 @@ def summarize(partition, windows, labels, predictions):
             "label_exclusions": dict(labels.excluded), "class_counts": classes,
             "predicted_count": len(predictions), "confusion_matrix_true_by_predicted": matrix,
             "accuracy_on_labeled_windows": (matrix[0][0]+matrix[1][1])/count if count else None}
+
+
+def offline_pnl(partitions, batches, predictions, majority_class):
+    """Store the current long-only simulation. Rules and costs stay in trading.py."""
+    blocks = []
+    for part, windows, preds in zip(partitions, batches, predictions):
+        simulated = simulate_shared(part, decision_rows(part, windows, preds, majority_class))
+        blocks.append({"partition": part.name, "decision_count": simulated["gru"]["decision_count"],
+                       "methods": {name: {key: simulated[name][key] for key in (
+                           "entry_fills", "settled_count", "unsettled_count",
+                           "realized_pnl_before_costs", "realized_pnl_after_costs")}
+                                   for name in TRADING_METHODS}})
+    return {"format_version": 1, "price_unit": "人工単位", "methods": list(TRADING_METHODS),
+            "partitions": blocks}
 
 
 def run_demo(directory, *, condition="baseline"):
@@ -78,6 +93,7 @@ def run_demo(directory, *, condition="baseline"):
               "bar_time_semantics": "start UTC; closed OHLC assumed available at start+15min",
               "standardizer_fit_partition": "train", "standardizer_fit_rows": fitted.standardizer.fit_count,
               "training": fitted.training_record, "partitions": results, "model_comparison": comparison,
+              "offline_pnl": offline_pnl(partitions, batches, after, majority["predicted_class"]),
               "reload_check": {"max_probability_absolute_difference": max_diff, "atol": PROBABILITY_ATOL,
                                "rtol": 0., "classes_match": classes_match, "fit_on_reload": False},
               "real_data_approved": False, "operational_approval": False, "orders_enabled": False}
