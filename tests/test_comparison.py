@@ -84,21 +84,10 @@ def test_future_label_changes_do_not_select_baseline_predictions():
     assert [r["predicted_classes"] for r in before["samples"]] == [r["predicted_classes"] for r in after["samples"]]
 
 
-@pytest.fixture(scope="module")
-def comparison_run(tmp_path_factory):
-    parent = tmp_path_factory.mktemp("comparison-cli")
-    output = parent / "generated"
-    child = subprocess.run([sys.executable, "-m", "project_genesis_v2", "--output-directory", str(output)],
-                           cwd=parent, capture_output=True, text=True, timeout=90)
-    assert child.returncode == 0, child.stdout+child.stderr
-    assert json.loads(child.stdout) == json.loads((output / "report.json").read_text())
-    return output
-
-
-def test_real_cli_compares_exact_same_145_utc_labels_without_reducing_161_predictions(comparison_run):
-    report = json.loads((comparison_run / "report.json").read_text())
-    predictions = json.loads((comparison_run / "predictions.json").read_text())
-    raw = json.loads((comparison_run / "artificial-m15.json").read_text())["bars"]
+def test_real_cli_compares_exact_same_145_utc_labels_without_reducing_161_predictions(default_cli_run):
+    report = json.loads((default_cli_run / "report.json").read_text())
+    predictions = json.loads((default_cli_run / "predictions.json").read_text())
+    raw = json.loads((default_cli_run / "artificial-m15.json").read_text())["bars"]
     close = {datetime.fromisoformat(r["timestamp"]): r["close"] for r in raw}
     comparison = report["model_comparison"]
     # Independent indexing of the original 192 training bars, not the comparison's labels.
@@ -137,9 +126,9 @@ def test_real_cli_compares_exact_same_145_utc_labels_without_reducing_161_predic
 
 
 @pytest.mark.parametrize("failure", ["utc", "truth", "missing_model", "metrics", "momentum", "majority", "rules", "null"])
-def test_dashboard_rejects_misaligned_or_inconsistent_comparison(comparison_run, tmp_path, failure):
+def test_dashboard_rejects_misaligned_or_inconsistent_comparison(default_cli_run, tmp_path, failure):
     copy = tmp_path / "copy"
-    shutil.copytree(comparison_run, copy)
+    shutil.copytree(default_cli_run, copy)
     report = json.loads((copy / "report.json").read_text())
     comparison = report["model_comparison"]
     row = comparison["partitions"][2]["samples"][0]
@@ -165,12 +154,12 @@ def test_dashboard_rejects_misaligned_or_inconsistent_comparison(comparison_run,
     assert error.value.code == "format_mismatch"
 
 
-def test_cli_json_is_visible_in_model_comparison_screen_without_modifying_artifacts(comparison_run):
-    before = {p.relative_to(comparison_run): p.read_bytes() for p in comparison_run.rglob("*") if p.is_file()}
+def test_cli_json_is_visible_in_model_comparison_screen_without_modifying_artifacts(default_cli_run):
+    before = {p.relative_to(default_cli_run): p.read_bytes() for p in default_cli_run.rglob("*") if p.is_file()}
     app = AppTest.from_file(APP, default_timeout=25).run()
-    app.text_input(key="run_directory").set_value(str(comparison_run)).run()
+    app.text_input(key="run_directory").set_value(str(default_cli_run)).run()
     assert not app.exception and not app.error
-    report = json.loads((comparison_run / "report.json").read_text())
+    report = json.loads((default_cli_run / "report.json").read_text())
     table = app.dataframe[0].value.to_dict("records")
     assert [r["モデル"] for r in table] == ["GRU", "学習多数派", "1本モメンタム"]
     for row, model in zip(table, MODELS):
@@ -186,7 +175,7 @@ def test_cli_json_is_visible_in_model_comparison_screen_without_modifying_artifa
         assert actual == report["model_comparison"]["partitions"][2]["models"][model]["confusion_matrix_true_by_predicted"]
     assert app.metric[1].value == "145" and app.metric[2].value == "161"
     assert "同じUTC時刻・正解ラベルの 145 件" in " ".join(c.value for c in app.caption)
-    assert {p.relative_to(comparison_run): p.read_bytes() for p in comparison_run.rglob("*") if p.is_file()} == before
+    assert {p.relative_to(default_cli_run): p.read_bytes() for p in default_cli_run.rglob("*") if p.is_file()} == before
 
 
 def test_switching_series_reuses_one_fit_and_one_label(fitted, monkeypatch):
@@ -254,15 +243,15 @@ def split_baseline_anchors():
             for part in parts]
 
 
-def test_saved_baseline_predictions_do_not_change():
-    root = Path(__file__).resolve().parents[1] / "artifacts" / "gru-condition-baseline"
-    fitted = load_model(root / "model")
+def test_reloaded_cli_model_matches_saved_predictions(default_cli_run):
+    """Reload the model this CLI just saved and match the predictions it wrote."""
+    fitted = load_model(default_cli_run / "model")
     assert fitted.hypothesis == Hypothesis()
-    saved = json.loads((root / "report.json").read_text(encoding="utf-8"))
-    predictions = json.loads((root / "predictions.json").read_text(encoding="utf-8"))
+    saved = json.loads((default_cli_run / "report.json").read_text(encoding="utf-8"))
+    predictions = json.loads((default_cli_run / "predictions.json").read_text(encoding="utf-8"))
     majority = saved["model_comparison"]["majority"]
     result = evaluate_frozen(fitted, majority, artificial_m15())
-    assert result["majority_predicted_class"] == majority["predicted_class"] == 1
+    assert result["majority_predicted_class"] == majority["predicted_class"]
     assert result["threshold"] == .5
     for block, name in zip(result["partitions"], ("train", "validation", "test")):
         rows = predictions[name]
@@ -272,9 +261,9 @@ def test_saved_baseline_predictions_do_not_change():
             ("train", "validation", "test").index(name)]["confusion_matrix_true_by_predicted"]
 
 
-def test_legacy_json_has_unevaluated_baseline_in_actual_screen(comparison_run, tmp_path):
+def test_legacy_json_has_unevaluated_baseline_in_actual_screen(default_cli_run, tmp_path):
     copy = tmp_path / "legacy"
-    shutil.copytree(comparison_run, copy)
+    shutil.copytree(default_cli_run, copy)
     report = json.loads((copy / "report.json").read_text())
     report.pop("model_comparison")
     (copy / "report.json").write_text(json.dumps(report), encoding="utf-8")

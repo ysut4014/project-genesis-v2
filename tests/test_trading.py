@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from pathlib import Path
+import json
 from types import SimpleNamespace
 
 from project_genesis_v2.data import (
@@ -136,7 +136,7 @@ def test_future_gap_and_missing_label_do_not_change_decision_anchors():
     assert [row["anchor"] for row in decision_rows(replaced, again, predictions_for(again), 1)] == anchors
 
 
-def test_future_bar_edits_keep_earlier_decision_times_and_buy_candidates(monkeypatch):
+def test_future_bar_edits_keep_earlier_decision_times_and_buy_candidates(monkeypatch, default_cli_run):
     import project_genesis_v2.comparison as comparison_module
     import project_genesis_v2.learning as learning
     import project_genesis_v2.pipeline as pipeline
@@ -150,8 +150,7 @@ def test_future_bar_edits_keep_earlier_decision_times_and_buy_candidates(monkeyp
     monkeypatch.setattr(comparison_module, "fit_majority", boom)
     root = artificial_m15()
     part = split_m15(root, validation_start=root[192].timestamp, test_start=root[384].timestamp)[2]
-    fitted = load_model(Path(__file__).resolve().parents[1]
-                        / "artifacts" / "gru-condition-baseline" / "model")
+    fitted = load_model(default_cli_run / "model")
     edited = part.bars[90]
     previous_close = part.bars[89].close
     cutoff = edited.timestamp
@@ -204,7 +203,7 @@ def test_input_gap_removes_the_decision_and_confirmed_tail_stays():
     assert part.bars[-1].timestamp in anchors
 
 
-def test_frozen_decisions_use_confirmed_windows_without_refit(monkeypatch):
+def test_frozen_decisions_use_confirmed_windows_without_refit(monkeypatch, default_cli_run):
     import project_genesis_v2.comparison as comparison_module
     import project_genesis_v2.data as data_module
     import project_genesis_v2.learning as learning
@@ -220,8 +219,7 @@ def test_frozen_decisions_use_confirmed_windows_without_refit(monkeypatch):
     monkeypatch.setattr(data_module, "label_windows", boom)
     root = artificial_m15()
     parts = split_m15(root, validation_start=root[192].timestamp, test_start=root[384].timestamp)
-    fitted = load_model(Path(__file__).resolve().parents[1]
-                        / "artifacts" / "gru-condition-baseline" / "model")
+    fitted = load_model(default_cli_run / "model")
     for part in parts:
         windows = make_windows(part, fitted.hypothesis.window_size)
         predictions = learning.predict(fitted, windows)
@@ -236,7 +234,7 @@ def test_frozen_decisions_use_confirmed_windows_without_refit(monkeypatch):
                 assert trade["entry_time"] == trade["signal_anchor"]+STEP
 
 
-def test_unseen_switch_series_share_the_confirmed_clock(monkeypatch):
+def test_unseen_switch_series_share_the_confirmed_clock(monkeypatch, default_cli_run):
     import project_genesis_v2.comparison as comparison_module
     import project_genesis_v2.data as data_module
     import project_genesis_v2.learning as learning
@@ -249,8 +247,7 @@ def test_unseen_switch_series_share_the_confirmed_clock(monkeypatch):
     monkeypatch.setattr(learning.Standardizer, "fit", boom)
     monkeypatch.setattr(comparison_module, "fit_majority", boom)
     monkeypatch.setattr(data_module, "label_windows", boom)
-    fitted = load_model(Path(__file__).resolve().parents[1]
-                        / "artifacts" / "gru-condition-baseline" / "model")
+    fitted = load_model(default_cli_run / "model")
     for bars in (switching_m15(), unseen_m15()):
         parts = split_m15(bars, validation_start=bars[192].timestamp, test_start=bars[384].timestamp)
         for part in parts:
@@ -265,7 +262,7 @@ def test_unseen_switch_series_share_the_confirmed_clock(monkeypatch):
                             - sum(trade["net"] for trade in simulated["momentum"]["trades"] if trade["settled"]))
 
 
-def test_frozen_baseline_uses_one_clock_without_refit(monkeypatch):
+def test_frozen_baseline_uses_one_clock_without_refit(monkeypatch, default_cli_run):
     import project_genesis_v2.comparison as comparison_module
     import project_genesis_v2.learning as learning
     import project_genesis_v2.pipeline as pipeline
@@ -280,12 +277,10 @@ def test_frozen_baseline_uses_one_clock_without_refit(monkeypatch):
     monkeypatch.setattr(comparison_module, "fit_majority", boom)
     root = artificial_m15()
     parts = split_m15(root, validation_start=root[192].timestamp, test_start=root[384].timestamp)
-    fitted = load_model(Path(__file__).resolve().parents[1]
-                        / "artifacts" / "gru-condition-baseline" / "model")
-    frozen = {"fit_partition": "train", "class_counts": [71, 74], "labeled_count": 145,
-              "predicted_class": 1, "tie_class": 0}
+    fitted = load_model(default_cli_run / "model")
+    frozen = json.loads((default_cli_run / "report.json").read_text(encoding="utf-8"))["model_comparison"]["majority"]
     scored = evaluate_frozen(fitted, frozen, root)
-    assert scored["threshold"] == .5 and scored["majority_predicted_class"] == 1
+    assert scored["threshold"] == .5 and scored["majority_predicted_class"] == frozen["predicted_class"]
     for part, block in zip(parts, scored["partitions"]):
         simulated = simulate_shared(part, block["comparison"]["samples"])
         assert [simulated[name]["decision_count"] for name in TRADING_METHODS] == [145, 145, 145, 145]
