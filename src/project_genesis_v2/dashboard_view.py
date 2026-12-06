@@ -1,4 +1,4 @@
-"""One read-only Streamlit page; no training, prediction or weight loading."""
+"""Read-only Streamlit screens. No training, prediction, connection, or orders."""
 from pathlib import Path
 
 import altair as alt
@@ -6,7 +6,11 @@ import streamlit as st
 
 from .comparison import RULES
 from .dashboard_data import DashboardDataError, PARTITIONS, PARTITION_LABELS, STEP, load_dashboard_run, utc_text
+from .operations_view import render_operations_demo
 from .trading import HOLD_BARS, settled_cost
+
+SCREEN_A = "A・ダッシュボード"
+SCREEN_B = "B・稼働状況"
 
 NAVY = "#0b1726"
 PANEL = "#12263a"
@@ -71,14 +75,28 @@ def render_dashboard(project_root, default_directory="artifacts/gru-dashboard-de
         background:{NAVY}; position:relative; z-index:1;
     }}
     </style>""", unsafe_allow_html=True)
+    if "saved_run_directory" not in st.session_state:
+        st.session_state.saved_run_directory = str(default_directory)
+    screen = st.radio("表示画面", [SCREEN_A, SCREEN_B], horizontal=True, index=0, key="screen")
+    if screen == SCREEN_B:
+        render_operations_demo()
+        return
+    if "saved_partition" not in st.session_state:
+        st.session_state.saved_partition = PARTITIONS[2]
+    if "run_directory" not in st.session_state:
+        st.session_state.run_directory = st.session_state.saved_run_directory
+    if "partition" not in st.session_state:
+        st.session_state.partition = st.session_state.saved_partition
     st.title("Project Genesis V2")
     st.caption("人工データ / オフライン検証 · モデル評価・損益比較 · 閲覧専用・実運用未承認")
     path_column, partition_column = st.columns([4, 1])
     with path_column:
-        selected = st.text_input("デモ出力フォルダー", value=str(default_directory), key="run_directory")
+        selected = st.text_input("デモ出力フォルダー", key="run_directory")
+    st.session_state.saved_run_directory = selected
     with partition_column:
-        partition = st.selectbox("対象区間", PARTITIONS, index=2,
+        partition = st.selectbox("対象区間", PARTITIONS,
                                 format_func=lambda value: PARTITION_LABELS[value], key="partition")
+    st.session_state.saved_partition = partition
     directory = Path(selected).expanduser()
     if not directory.is_absolute():
         directory = Path(project_root) / directory
