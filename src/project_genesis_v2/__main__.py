@@ -7,6 +7,7 @@ from .saved_csv import _utc_m15, inspect_saved_csv_file, verify_saved_csv_finger
 
 INSPECT_COMMAND = "inspect-saved-csv"
 VERIFY_COMMAND = "verify-saved-csv"
+BACKTEST_COMMAND = "backtest-saved-csv"
 
 
 def main(argv=None):
@@ -15,6 +16,8 @@ def main(argv=None):
         return _inspect_saved_csv(args[1:])
     if args[:1] == [VERIFY_COMMAND]:
         return _verify_saved_csv(args[1:])
+    if args[:1] == [BACKTEST_COMMAND]:
+        return _backtest_saved_csv(args[1:])
     return _run_demo(args)
 
 
@@ -24,7 +27,8 @@ def _run_demo(argv):
     parser = argparse.ArgumentParser(
         description="Artificial-only CPU GRU experiment; NEW output directory required.",
         epilog="Saved CSV: python -m project_genesis_v2 inspect-saved-csv --help; "
-               "python -m project_genesis_v2 verify-saved-csv --help",
+               "python -m project_genesis_v2 verify-saved-csv --help; "
+               "python -m project_genesis_v2 backtest-saved-csv --help",
     )
     parser.add_argument("--output-directory", required=True)
     parser.add_argument("--condition", default="baseline", choices=["baseline", "up", "down", "flat"])
@@ -86,6 +90,30 @@ def _verify_saved_csv(argv):
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1
     print(json.dumps({"csv_sha256": digest}, allow_nan=False))
+    return 0
+
+
+def _backtest_saved_csv(argv):
+    from .saved_csv_backtest import evaluate_saved_csv
+
+    parser = argparse.ArgumentParser(
+        prog=f"project_genesis_v2 {BACKTEST_COMMAND}",
+        description="Offline P&L of one inspected USD/JPY M15 CSV after its bytes match csv_sha256. "
+                    "Compares train majority, one-bar momentum, and no-trade. "
+                    "No download, GRU fit, or orders.",
+    )
+    parser.add_argument("--csv", required=True)
+    parser.add_argument("--report", required=True)
+    args = parser.parse_args(argv)
+    try:
+        report = evaluate_saved_csv(args.csv, args.report)
+    except KeyboardInterrupt:
+        print(json.dumps({"error": "interrupted"}), file=sys.stderr)
+        return 130
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 1
+    print(json.dumps(report, allow_nan=False))
     return 0
 
 

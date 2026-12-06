@@ -232,6 +232,15 @@ $LASTEXITCODE
 
 終了コード0のとき、標準出力は一致した `csv_sha256` を含むJSONが1個です。終了コード1のとき、標準エラーのJSON `error` が理由です。`csv_sha256_mismatch` はバイト列が違うとき、`csv_sha256_unrecorded` は項目がない過去の検査JSON、`csv_sha256_invalid` は記録されたハッシュの形式が違うとき、`invalid_json` は壊れたJSON、`csv_file_required` と `report_file_required` はファイルがないときです。
 
+検査JSONの `csv_sha256` と今のCSVが一致したときだけ、同じバイト列を価格として読み、学習多数派・1本モメンタム・取引なしのオフライン損益を比較します。価格種別、検証開始UTC、テスト開始UTCは検査JSONの値を使います。学習多数派は学習区間のラベルだけから求め、3方式は同じ判断時刻、買いのみ・最大1ポジション・16本保有、同じ費用でシミュレーションします。実データの取得、GRUの学習、発注はしません。バイト列が違うとき、改行だけの変更を含めて、損益は計算せず終了コード1で止まります。
+
+```powershell
+.\.venv\Scripts\python.exe -m project_genesis_v2 backtest-saved-csv --csv artifacts\artificial-usdjpy-m15.csv --report artifacts\quality-inspect.json
+$LASTEXITCODE
+```
+
+終了コード0のとき、標準出力はJSONが1個です。`costs` が適用した費用です。`partitions` の各区間は、方式ごとに `decision_count`（判断件数）、`entry_fills`（取引件数）、`realized_pnl_after_costs`（費用控除後の実現損益）、`unsettled_count`（未決済件数）を持ちます。`majority.fit_partition` は `train` です。終了コード1のとき、標準出力は空で、標準エラーのJSON `error` が理由です。ハッシュ不一致は `csv_sha256_mismatch` です。
+
 
 
 ## 回帰試験の保証範囲
@@ -250,7 +259,8 @@ V1納品基準は`34d9b47534f6f05696987bf420f1904cb63a2b11`、固定ZIPのSHA-25
 | `src/project_genesis_v2/saved_csv.py`・`tests/test_saved_csv.py` | 保存済みUSD/JPY M15 CSVのオフライン読込、欠損記録、評価対象件数。`inspect-saved-csv` は品質検査のJSONだけを出し、`verify-saved-csv` はその `csv_sha256` とCSVの生バイト列を照合する |
 | `src/project_genesis_v2/learning.py` | 学習区間専用の標準化、単方向GRU、学習、ラベル不要の推論 |
 | `src/project_genesis_v2/artifact.py` | state_dict・標準化器・設定の保存と読戻し |
-| `src/project_genesis_v2/pipeline.py`・`__main__.py`・`__init__.py` | 人工実験の実行・集計・CLI・版。保存済みCSVの検査とバイト照合のコマンドも同じ入口 |
+| `src/project_genesis_v2/saved_csv_backtest.py`・`tests/test_saved_csv_backtest.py` | 検査JSONのハッシュが一致したCSVだけを、学習多数派・1本モメンタム・取引なしでオフライン損益比較する。GRUの学習と発注はしない |
+| `src/project_genesis_v2/pipeline.py`・`__main__.py`・`__init__.py` | 人工実験の実行・集計・CLI・版。保存済みCSVの検査、バイト照合、オフライン損益比較のコマンドも同じ入口 |
 | `src/project_genesis_v2/comparison.py`・`tests/test_comparison.py` | 学習専用多数派・1本モメンタム・共通145件の集計と結合回帰 |
 | `src/project_genesis_v2/trading.py`・`tests/test_trading.py` | 買いのみ・最大1ポジションのオフライン損益。実発注はしない |
 | `dashboard.py`・`src/project_genesis_v2/dashboard_view.py` | 閲覧専用Streamlit入口・1画面の表示 |
