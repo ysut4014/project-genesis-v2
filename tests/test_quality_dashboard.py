@@ -87,6 +87,8 @@ def test_quality_screen_matches_cli_json_and_keeps_dashboard_selection(tmp_path)
     assert not app.exception and not app.error
     assert {item.label: item.value for item in app.metric}["欠損件数"] == "0"
     assert {item.label: item.value for item in app.metric}["出所"] == clean["source"]
+    assert any(item.value == "欠損なし" for item in app.caption)
+    assert len(app.dataframe) == 1
     assert app.dataframe[0].value.to_dict("records") == [
         {"区間": label, "推論窓数": part["inference_windows"], "分類の評価対象件数": part["evaluation_count"]}
         for label, part in zip(("学習", "検証", "テスト"), clean["partitions"])]
@@ -203,3 +205,33 @@ print("quality_without_inspection")
                            capture_output=True, text=True, timeout=40)
     assert child.returncode == 0, child.stdout + child.stderr
     assert "quality_without_inspection" in child.stdout
+
+
+def test_quality_screen_shows_gap_details_from_cli_json(tmp_path):
+    bars = artificial_m15()
+    path, report = inspect_json(
+        tmp_path, bars, "gaps", "mid", "gapped_artificial_csv", blanks={50, 231}, skip={423})
+    assert [row["fields"] for row in report["missing_fields"]] == [["close"], ["close"]]
+    assert report["absent_slot_count"] == 1
+    app = screen_with(path)
+    assert not app.exception and not app.error
+    assert not any(item.value == "欠損なし" for item in app.caption)
+    assert app.dataframe[1].value.to_dict("records") == [
+        {"UTC日時": row["timestamp"], "空欄の価格項目": "、".join(row["fields"])}
+        for row in report["missing_fields"]]
+    assert app.dataframe[2].value.to_dict("records") == [
+        {"欠測したM15のUTC日時": stamp} for stamp in report["absent_slots"]]
+
+    broken = tmp_path / "bad-detail.json"
+    report["missing_fields"][0]["timestamp"] = "not-a-time"
+    broken.write_text(json.dumps(report), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(broken)).run()
+    assert "format_mismatch" in app.error[0].value and "missing_fields[0].timestamp" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    report["missing_fields"][0]["timestamp"] = "2001-02-01T12:30:00+00:00"
+    report["missing_fields"][0]["fields"] = ["volume"]
+    broken.write_text(json.dumps(report), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(broken)).run()
+    assert "format_mismatch" in app.error[0].value and "missing_fields[0].fields" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0

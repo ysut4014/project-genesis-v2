@@ -35,3 +35,16 @@ def render_quality(project_root):
         for part in report["partitions"]
     ], hide_index=True, width="stretch", key="quality_partitions")
     st.caption("推論窓数と分類の評価対象件数は、検査JSONに書かれた値です。")
+    st.subheader("欠損の詳細")
+    if not report["missing_fields"] and not report["absent_slots"]:
+        st.caption("欠損なし")
+        return
+    if report["missing_fields"]:
+        st.dataframe([
+            {"UTC日時": row["timestamp"], "空欄の価格項目": "、".join(row["fields"])}
+            for row in report["missing_fields"]
+        ], hide_index=True, width="stretch", key="quality_missing_fields")
+    if report["absent_slots"]:
+        st.dataframe([
+            {"欠測したM15のUTC日時": stamp} for stamp in report["absent_slots"]
+        ], hide_index=True, width="stretch", key="quality_absent_slots")
