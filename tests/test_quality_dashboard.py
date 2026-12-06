@@ -1,0 +1,205 @@
+import csv
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from project_genesis_v2.dashboard_view import SCREEN_A, SCREEN_C
+from project_genesis_v2.data import artificial_m15
+from project_genesis_v2.quality_data import QualityDataError, load_quality_report
+
+APP = Path(__file__).resolve().parents[1] / "dashboard.py"
+COLUMNS = ("timestamp", "open", "high", "low", "close")
+
+
+def write_csv(path, bars, blanks=(), skip=()):
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(COLUMNS)
+        for index, bar in enumerate(bars):
+            if index in skip:
+                continue
+            close = "" if index in blanks else bar.close
+            writer.writerow([bar.timestamp.isoformat(), bar.open, bar.high, bar.low, close])
+
+
+def inspect_json(tmp_path, bars, name, price_type, source, blanks=(), skip=()):
+    csv_path = tmp_path / f"{name}.csv"
+    write_csv(csv_path, bars, blanks, skip)
+    child = subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "inspect-saved-csv",
+         "--csv", str(csv_path), "--price-type", price_type, "--source", source,
+         "--validation-start", bars[192].timestamp.isoformat(),
+         "--test-start", bars[384].timestamp.isoformat()],
+        capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    path = tmp_path / f"{name}.json"
+    path.write_text(child.stdout, encoding="utf-8")
+    return path, json.loads(child.stdout)
+
+
+def screen_with(json_path):
+    app = AppTest.from_file(APP, default_timeout=20).run()
+    assert app.radio(key="screen").value == SCREEN_A
+    app.radio(key="screen").set_value(SCREEN_C).run()
+    app.text_input(key="quality_json").set_value(str(json_path)).run()
+    return app
+
+
+def test_quality_screen_matches_cli_json_and_keeps_dashboard_selection(tmp_path):
+    bars = artificial_m15()
+    clean_path, clean = inspect_json(tmp_path, bars, "clean", "bid", "artificial_csv_fixture")
+    gapped_path, gapped = inspect_json(
+        tmp_path, bars, "gapped", "mid", "gapped_artificial_csv", blanks={50, 231}, skip={423})
+    assert clean["missing_count"] == 0
+    assert gapped["missing_field_count"] == 2 and gapped["absent_slot_count"] == 1
+    assert gapped["missing_count"] == 3
+    assert all(row["evaluation_count"] < 145 for row in gapped["partitions"])
+
+    demo = tmp_path / "demo"
+    child = subprocess.run(
+        [sys.executable, "-m", "project_genesis_v2", "--output-directory", str(demo), "--condition", "baseline"],
+        capture_output=True, text=True, timeout=60)
+    assert child.returncode == 0, child.stderr
+    app = AppTest.from_file(APP, default_timeout=25).run()
+    assert app.radio(key="screen").value == SCREEN_A
+    app.text_input(key="run_directory").set_value(str(demo)).run()
+    app.selectbox(key="partition").set_value("validation").run()
+    assert not app.exception and not app.error
+
+    app.radio(key="screen").set_value(SCREEN_C).run()
+    app.text_input(key="quality_json").set_value(str(gapped_path)).run()
+    assert not app.exception and not app.error
+    assert app.title[0].value == "データ品質"
+    assert {item.label: item.value for item in app.metric} == {
+        "出所": gapped["source"], "価格種別": gapped["price_type"],
+        "価格が空欄の行": str(gapped["missing_field_count"]),
+        "欠測したM15": str(gapped["absent_slot_count"]),
+        "欠損件数": str(gapped["missing_count"])}
+    assert app.dataframe[0].value.to_dict("records") == [
+        {"区間": label, "推論窓数": part["inference_windows"], "分類の評価対象件数": part["evaluation_count"]}
+        for label, part in zip(("学習", "検証", "テスト"), gapped["partitions"])]
+
+    app.text_input(key="quality_json").set_value(str(clean_path)).run()
+    assert not app.exception and not app.error
+    assert {item.label: item.value for item in app.metric}["欠損件数"] == "0"
+    assert {item.label: item.value for item in app.metric}["出所"] == clean["source"]
+    assert app.dataframe[0].value.to_dict("records") == [
+        {"区間": label, "推論窓数": part["inference_windows"], "分類の評価対象件数": part["evaluation_count"]}
+        for label, part in zip(("学習", "検証", "テスト"), clean["partitions"])]
+    assert all(row["推論窓数"] == 161 and row["分類の評価対象件数"] == 145
+               for row in app.dataframe[0].value.to_dict("records"))
+
+    app.radio(key="screen").set_value(SCREEN_A).run()
+    assert not app.exception and not app.error
+    assert app.title[0].value == "Project Genesis V2"
+    assert app.text_input(key="run_directory").value == str(demo)
+    assert app.selectbox(key="partition").value == "validation"
+    report = json.loads((demo / "report.json").read_text(encoding="utf-8"))
+    part = next(item for item in report["partitions"] if item["partition"] == "validation")
+    assert app.metric[1].value == str(part["labeled_windows"])
+
+
+def test_quality_screen_shows_reasons_and_does_not_fill_zeros(tmp_path):
+    bars = artificial_m15()
+    path, report = inspect_json(tmp_path, bars, "base", "ask", "artificial_csv_fixture")
+    app = AppTest.from_file(APP, default_timeout=20).run()
+    app.radio(key="screen").set_value(SCREEN_C).run()
+    assert "JSON未指定" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    app.text_input(key="quality_json").set_value(str(tmp_path / "missing.json")).run()
+    assert not app.exception and "ファイルなし" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(broken)).run()
+    assert "invalid_json" in app.error[0].value and "破損JSON" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    incomplete = tmp_path / "incomplete.json"
+    report["partitions"][2].pop("evaluation_count")
+    incomplete.write_text(json.dumps(report), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(incomplete)).run()
+    assert "format_mismatch" in app.error[0].value and "test.evaluation_count" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.pop("missing_count")
+    incomplete.write_text(json.dumps(stored), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(path)).run()
+    assert not app.error
+    app.text_input(key="quality_json").set_value(str(incomplete)).run()
+    assert "missing_count" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+    with pytest.raises(QualityDataError) as error:
+        load_quality_report(incomplete)
+    assert error.value.code == "format_mismatch" and "missing_count" in str(error.value)
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["missing_fields"] = [{"timestamp": "2001-02-01T12:30:00+00:00", "fields": ["close"]},
+                                {"timestamp": "2001-02-03T09:45:00+00:00", "fields": ["close"]}]
+    stored["absent_slots"] = ["2001-02-05T09:45:00+00:00"]
+    stored["missing_field_count"] = 2
+    stored["absent_slot_count"] = 1
+    stored["missing_count"] = 0
+    incomplete.write_text(json.dumps(stored), encoding="utf-8")
+    app.text_input(key="quality_json").set_value(str(incomplete)).run()
+    assert "missing_count" in app.error[0].value
+    assert len(app.metric) == 0 and len(app.dataframe) == 0
+    assert not any(item.value == "0" for item in app.metric)
+
+
+def test_quality_screen_rejects_partition_counts_outside_bars(tmp_path):
+    bars = artificial_m15()
+    path, _report = inspect_json(tmp_path, bars, "relation", "bid", "artificial_csv_fixture")
+    app = screen_with(path)
+    assert not app.exception and not app.error and app.dataframe
+
+    def reject(name, mutate):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data["partitions"][0])
+        target = tmp_path / name
+        target.write_text(json.dumps(data), encoding="utf-8")
+        app.text_input(key="quality_json").set_value(str(target)).run()
+        assert not app.exception
+        assert "format_mismatch" in app.error[0].value
+        assert "evaluation_count <= inference_windows <= bars" in app.error[0].value
+        assert len(app.metric) == 0 and len(app.dataframe) == 0
+        with pytest.raises(QualityDataError) as error:
+            load_quality_report(target)
+        assert error.value.code == "format_mismatch"
+
+    reject("eval-over-windows.json", lambda part: part.update(inference_windows=1, evaluation_count=999))
+    reject("windows-over-bars.json", lambda part: part.update(bars=10, inference_windows=100, evaluation_count=100))
+    app.text_input(key="quality_json").set_value(str(path)).run()
+    assert not app.exception and not app.error and app.metric and app.dataframe
+
+
+def test_quality_screen_does_not_import_csv_inspection(tmp_path):
+    bars = artificial_m15()
+    path, report = inspect_json(tmp_path, bars, "guard", "bid", "artificial_csv_fixture")
+    code = r'''
+import importlib.abc, sys
+class BlockInspection(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "project_genesis_v2.saved_csv" or name.startswith("project_genesis_v2.saved_csv."):
+            raise AssertionError("csv inspection imported by the quality screen")
+sys.meta_path.insert(0, BlockInspection())
+from streamlit.testing.v1 import AppTest
+app = AppTest.from_file(sys.argv[1], default_timeout=25).run()
+app.radio(key="screen").set_value("C・データ品質").run()
+app.text_input(key="quality_json").set_value(sys.argv[2]).run()
+assert not app.exception and not app.error
+assert app.title[0].value == "データ品質"
+assert {item.label: item.value for item in app.metric}["出所"] == sys.argv[3]
+print("quality_without_inspection")
+'''
+    child = subprocess.run([sys.executable, "-c", code, str(APP), str(path), report["source"]],
+                           capture_output=True, text=True, timeout=40)
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert "quality_without_inspection" in child.stdout

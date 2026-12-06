@@ -1,0 +1,37 @@
+"""Read-only view of one inspect-saved-csv JSON file."""
+from pathlib import Path
+
+import streamlit as st
+
+from .quality_data import PARTITION_LABELS, QualityDataError, load_quality_report
+
+
+def render_quality(project_root):
+    st.title("データ品質")
+    st.caption("inspect-saved-csv が書いたJSONを表示します。CSVの再読込、学習、損益計算、発注は行いません。")
+    selected = st.text_input("検査JSON", key="quality_json")
+    if not str(selected).strip():
+        st.error("missing_file ｜ JSON未指定。inspect-saved-csv の出力ファイルを指定してください。")
+        return
+    path = Path(selected).expanduser()
+    if not path.is_absolute():
+        path = Path(project_root) / path
+    try:
+        report = load_quality_report(path)
+    except QualityDataError as exc:
+        st.error(f"{exc.code} ｜ {exc}")
+        return
+    st.caption(f"{report['series']} · {report['bars']} 本 · 保存済み検査JSON")
+    cards = st.columns(5)
+    cards[0].metric("出所", report["source"])
+    cards[1].metric("価格種別", report["price_type"])
+    cards[2].metric("価格が空欄の行", report["missing_field_count"])
+    cards[3].metric("欠測したM15", report["absent_slot_count"])
+    cards[4].metric("欠損件数", report["missing_count"], help="価格が空欄の行と欠測したM15の合計")
+    st.subheader("区間ごとの件数")
+    st.dataframe([
+        {"区間": PARTITION_LABELS[part["partition"]], "推論窓数": part["inference_windows"],
+         "分類の評価対象件数": part["evaluation_count"]}
+        for part in report["partitions"]
+    ], hide_index=True, width="stretch", key="quality_partitions")
+    st.caption("推論窓数と分類の評価対象件数は、検査JSONに書かれた値です。")

@@ -7,10 +7,12 @@ import streamlit as st
 from .comparison import RULES
 from .dashboard_data import DashboardDataError, PARTITIONS, PARTITION_LABELS, STEP, load_dashboard_run, utc_text
 from .operations_view import render_operations_demo
+from .quality_view import render_quality
 from .trading import HOLD_BARS, settled_cost
 
 SCREEN_A = "A・ダッシュボード"
 SCREEN_B = "B・稼働状況"
+SCREEN_C = "C・データ品質"
 
 NAVY = "#0b1726"
 PANEL = "#12263a"
@@ -77,9 +79,12 @@ def render_dashboard(project_root, default_directory="artifacts/gru-dashboard-de
     </style>""", unsafe_allow_html=True)
     if "saved_run_directory" not in st.session_state:
         st.session_state.saved_run_directory = str(default_directory)
-    screen = st.radio("表示画面", [SCREEN_A, SCREEN_B], horizontal=True, index=0, key="screen")
+    screen = st.radio("表示画面", [SCREEN_A, SCREEN_B, SCREEN_C], horizontal=True, index=0, key="screen")
     if screen == SCREEN_B:
         render_operations_demo()
+        return
+    if screen == SCREEN_C:
+        render_quality(project_root)
         return
     if "saved_partition" not in st.session_state:
         st.session_state.saved_partition = PARTITIONS[2]
