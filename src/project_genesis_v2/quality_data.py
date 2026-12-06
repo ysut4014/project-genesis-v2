@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 
 from .data import FEATURES, check_time
 
@@ -28,23 +29,36 @@ def count(value):
     return type(value) is int and value >= 0
 
 
-def utc_m15_text(value):
+def parse_utc_m15(value):
     if type(value) is not str or value.strip() == "":
-        return False
+        return None
     raw = value.strip()
     if raw.endswith("Z"):
         raw = raw[:-1] + "+00:00"
     try:
         stamp = datetime.fromisoformat(raw)
     except ValueError:
-        return False
+        return None
     if stamp.utcoffset() != timedelta(0):
-        return False
+        return None
+    stamp = stamp.astimezone(timezone.utc)
     try:
-        check_time(stamp.astimezone(timezone.utc))
+        check_time(stamp)
     except ValueError:
-        return False
-    return True
+        return None
+    return stamp
+
+
+def utc_m15_text(value):
+    return parse_utc_m15(value) is not None
+
+
+def optional_stamp(data, key):
+    if key not in data:
+        return None
+    stamp = parse_utc_m15(data[key])
+    require(stamp is not None, key)
+    return stamp
 
 
 def load_quality_report(path):
@@ -95,4 +109,15 @@ def load_quality_report(path):
             require(count(part.get(field)), f"{part['partition']}.{field}")
         require(part["evaluation_count"] <= part["inference_windows"] <= part["bars"],
                 f"{part['partition']}のevaluation_count <= inference_windows <= bars")
+    if "csv_sha256" in data:
+        require(type(data["csv_sha256"]) is str
+                and re.fullmatch(r"[0-9a-f]{64}", data["csv_sha256"]) is not None, "csv_sha256")
+    first = optional_stamp(data, "first_bar_start")
+    last = optional_stamp(data, "last_bar_start")
+    if first is not None and last is not None:
+        require(first <= last, "first_bar_start <= last_bar_start")
+    validation = optional_stamp(data, "validation_start")
+    test_start = optional_stamp(data, "test_start")
+    if validation is not None and test_start is not None:
+        require(validation < test_start, "validation_start < test_start")
     return data
