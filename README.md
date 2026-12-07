@@ -253,6 +253,23 @@ C・データ品質で、検査JSONに `artifacts\quality-inspect.json`、バッ
 
 
 
+## MT5デモ口座の読み取り診断
+
+WindowsでMT5端末を開き、既存のデモ建玉1件を対象に、建玉・注文・約定履歴と接続状態を確認します。事前に同じPython環境へ `MetaTrader5` を導入してください。MT5なしで使う既存の検証コマンドに、この依存は不要です。
+
+```powershell
+$terminal = Read-Host "terminal64.exe のフルパス"
+$demo = Read-Host "デモ口座番号"
+$server = Read-Host "デモサーバー名"
+$symbol = Read-Host "MT5の銘柄名"
+$positionId = Read-Host "建玉識別子（POSITION_IDENTIFIER）"
+.\.venv\Scripts\python.exe -m project_genesis_v2 inspect-mt5-demo --terminal $terminal --login $demo --server $server --symbol $symbol --position-id $positionId --samples 3 --interval 2
+```
+
+建玉識別子は `positions_get()` の `identifier`、または注文・約定履歴の `position_id` です。全決済済みの建玉も指定できます。出力は各回の数量、件数、接続状態とエラーのJSONです。失敗した回は以前の数量を持ち越さず、観測中に1回でもエラーがあれば終了コード1を返します。口座番号・建玉識別子・チケット番号は出力しません。
+
+`volume_match` は通常の新規・決済の約定数量と建玉の残数量が一致するかを示します。履歴が空、判定の対象外となる約定がある、または観測中の情報が不整合な場合は `null` です。接続状態は取得時点で端末が報告した値です。診断は読み取り専用です。
+
 ## 回帰試験の保証範囲
 
 固定済みモデルと学習済み標準化器に対し、予測時点より後の価格を変更・削除し、過去の予測が変わらないことを検査します。未来ラベルが実際に変わる入力も使います。再学習でモデル自体を変えた場合の過去予測不変は保証しません。
