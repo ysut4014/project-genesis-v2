@@ -8,6 +8,7 @@ from .saved_csv import _utc_m15, inspect_saved_csv_file, verify_saved_csv_finger
 INSPECT_COMMAND = "inspect-saved-csv"
 VERIFY_COMMAND = "verify-saved-csv"
 BACKTEST_COMMAND = "backtest-saved-csv"
+MT5_INSPECT_COMMAND = "inspect-mt5-demo"
 
 
 def main(argv=None):
@@ -18,6 +19,9 @@ def main(argv=None):
         return _verify_saved_csv(args[1:])
     if args[:1] == [BACKTEST_COMMAND]:
         return _backtest_saved_csv(args[1:])
+    if args[:1] == [MT5_INSPECT_COMMAND]:
+        from .mt5_readonly import main as inspect_mt5
+        return inspect_mt5(args[1:])
     return _run_demo(args)
 
 
@@ -28,7 +32,8 @@ def _run_demo(argv):
         description="Artificial-only CPU GRU experiment; NEW output directory required.",
         epilog="Saved CSV: python -m project_genesis_v2 inspect-saved-csv --help; "
                "python -m project_genesis_v2 verify-saved-csv --help; "
-               "python -m project_genesis_v2 backtest-saved-csv --help",
+               "python -m project_genesis_v2 backtest-saved-csv --help; "
+               "MT5 demo: python -m project_genesis_v2 inspect-mt5-demo --help",
     )
     parser.add_argument("--output-directory", required=True)
     parser.add_argument("--condition", default="baseline", choices=["baseline", "up", "down", "flat"])
