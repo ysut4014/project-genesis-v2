@@ -23,13 +23,14 @@ def _worker(action: str, journal_path: str, broker_path: str) -> None:
     with closing(sqlite3.connect(journal_path)) as journal, closing(
         sqlite3.connect(broker_path)
     ) as broker:
-        if action in {"crash_before_send", "crash_after_send"}:
+        if action in {"crash_before_send", "crash_after_send", "crash_before_order_saved"}:
+            order_id = None if action == "crash_before_order_saved" else "order-1"
             with journal:
                 journal.execute(
                     "INSERT INTO pending_close VALUES (?, ?, ?, ?, ?)",
-                    ("demo", "position-1", "request-1", "order-1", 10),
+                    ("demo", "position-1", "request-1", order_id, 10),
                 )
-            if action == "crash_after_send":
+            if action != "crash_before_send":
                 # Keep every simulated send, even duplicate requests.
                 with broker:
                     broker.execute("INSERT INTO sent VALUES (?)", ("request-1",))
@@ -134,6 +135,31 @@ def test_restart_reconciles_terminal_evidence_without_sending(
     assert json.loads(recovered.stdout) == {
         "status": status, "reason": reason, "retry_units": retry_units,
     }
+    with closing(sqlite3.connect(broker_path)) as broker:
+        assert broker.execute("SELECT request FROM sent").fetchall() == [("request-1",)]
+
+
+def test_restart_holds_when_sent_order_id_was_not_saved(recovery_process):
+    run, broker_path = recovery_process
+    crashed = run("crash_before_order_saved")
+    assert crashed.returncode == 23, crashed.stderr
+
+    # Even a terminal observation with the same request ID cannot establish
+    # the missing order identity for the persisted request.
+    with closing(sqlite3.connect(broker_path)) as broker, broker:
+        broker.execute(
+            "INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("demo", "position-1", "request-1", "order-1", "terminal_no_fill", 0, 10),
+        )
+
+    for _ in range(2):
+        recovered = run("recover")
+        assert recovered.returncode == 0, recovered.stderr
+        assert json.loads(recovered.stdout) == {
+            "status": "hold",
+            "reason": "original_order_unknown",
+            "retry_units": None,
+        }
     with closing(sqlite3.connect(broker_path)) as broker:
         assert broker.execute("SELECT request FROM sent").fetchall() == [("request-1",)]
 
