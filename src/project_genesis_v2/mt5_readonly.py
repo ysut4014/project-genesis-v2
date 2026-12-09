@@ -12,6 +12,25 @@ class InspectionError(Exception):
     pass
 
 
+def confirmed_account(mt5, login, server):
+    info = mt5.account_info()
+    if info is None:
+        raise InspectionError("account_info_failed")
+    if (info.login, info.server, info.trade_mode) != (
+        login, server, mt5.ACCOUNT_TRADE_MODE_DEMO
+    ):
+        raise InspectionError("unexpected_account_or_not_demo")
+    return info.margin_mode
+
+
+def require_connection(mt5, phase):
+    info = mt5.terminal_info()
+    if info is None:
+        raise InspectionError(f"terminal_info_failed_{phase}")
+    if info.connected is not True:
+        raise InspectionError(f"terminal_disconnected_{phase}")
+
+
 def volume_summary(mt5, position, deals, stable):
     """Compare observed volumes for ordinary entry and exit deals only."""
     # ENUM_DEAL_ENTRY values in MetaTrader's history records.
@@ -47,28 +66,11 @@ def inspect(mt5, terminal, login, server, symbol, identifier):
     if not mt5.initialize(str(terminal), timeout=10_000):
         raise InspectionError("initialize_failed")
 
-    def confirmed_account():
-        info = mt5.account_info()
-        if info is None:
-            raise InspectionError("account_info_failed")
-        if (info.login, info.server, info.trade_mode) != (
-            login, server, mt5.ACCOUNT_TRADE_MODE_DEMO
-        ):
-            raise InspectionError("unexpected_account_or_not_demo")
-        return info.margin_mode
-
     def read(api, **filters):
         result = getattr(mt5, api)(**filters)
         if result is None:
             raise InspectionError(f"{api}_failed")
         return result
-
-    def require_connection(phase):
-        info = mt5.terminal_info()
-        if info is None:
-            raise InspectionError(f"terminal_info_failed_{phase}")
-        if info.connected is not True:
-            raise InspectionError(f"terminal_disconnected_{phase}")
 
     def position_snapshot():
         rows = read("positions_get", symbol=symbol)
@@ -82,16 +84,16 @@ def inspect(mt5, terminal, login, server, symbol, identifier):
         return selected
 
     try:
-        require_connection("before")
-        margin_mode = confirmed_account()
+        require_connection(mt5, "before")
+        margin_mode = confirmed_account(mt5, login, server)
         before = position_snapshot()
         active = read("orders_get", symbol=symbol)
         orders = read("history_orders_get", position=identifier)
         deals = read("history_deals_get", position=identifier)
         after = position_snapshot()
-        if confirmed_account() != margin_mode:
+        if confirmed_account(mt5, login, server) != margin_mode:
             raise InspectionError("account_mode_changed")
-        require_connection("after")
+        require_connection(mt5, "after")
 
         if any(row.position_id != identifier or row.symbol != symbol for row in (*orders, *deals)):
             raise InspectionError("unexpected_history_rows")

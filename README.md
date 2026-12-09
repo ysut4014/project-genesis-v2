@@ -277,6 +277,30 @@ C・データ品質で、検査JSONに `artifacts\quality-inspect.json`、バッ
 
 再実行時は新しい監視出力フォルダーを指定し、画面の `--monitor-directory` も同じパスに変えます。再生が完了すると、画面には最終結果が残ります。外出先で閲覧する場合は、起動PCを稼働させ、別途用意した認証付きのアクセス経路から、この監視画面に接続します。
 
+### MT5デモ口座の実相場を表示する
+
+WindowsのMT5デモ端末が配信するUSD/JPYのM15終値を、監視画面で確認できます。取得には `MetaTrader5` を入れたPython環境と、ログイン済みのデモ端末が必要です。銘柄名は端末に表示される接尾辞も含めます（例 `USDJPY-`）。指定した口座・サーバー・デモ種別は、読取の前後で照合します。
+
+監視画面を起動済みの場合はそのターミナルで Ctrl+C を押し、同じ8513番ポートに相場監視モードで起動し直します。Tailscale Serveを同じポートに向けている場合は、同じスマホURLで開けます。
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run monitor.py --server.address 127.0.0.1 --server.port 8513 --server.headless true --browser.gatherUsageStats false -- --market-directory artifacts\mt5-phone-market
+```
+
+別のPowerShellで、プロジェクトのルートから読み取りを開始します。
+
+```powershell
+$terminal = (Read-Host "terminal64.exe のフルパス").Trim('"')
+$demo = Read-Host "デモ口座番号"
+$server = Read-Host "デモサーバー名"
+$symbol = Read-Host "MT5のUSD/JPY銘柄名"
+.\.venv\Scripts\python.exe -m project_genesis_v2.market_monitor --terminal $terminal --login $demo --server $server --symbol $symbol --output-directory artifacts\mt5-phone-market
+```
+
+初期設定は15秒間隔で最大20回、各回で端末の0番足を除いた最大64本を読み取ります。画面の「最終取得処理」はPCの時刻（JST）です。「最新足の変化を観測」は監視開始後に最新足の変化を観測した時刻で、最初の取得時も含みます。横軸は取得した足の順番です。ブローカーの足時刻をUTCやJSTとして表示するには、その時刻規則の照合が別途必要です。[MT5の足取得仕様](https://www.mql5.com/en/docs/python_metatrader5/mt5copyratesfrompos_py)
+
+取得に失敗した回は価格の代わりにエラーを表示します。読み取り回数に達した場合は、取得を終了したことと最後の価格を表示します。再実行時は両コマンドで同じ新しい監視出力フォルダーを指定します。この画面は価格の読み取り専用です。
+
 ## MT5デモ口座の読み取り診断
 
 WindowsでMT5端末を開き、既存のデモ建玉1件を対象に、建玉・注文・約定履歴と接続状態を確認します。事前に同じPython環境へ `MetaTrader5` を導入してください。MT5なしで使う既存の検証コマンドに、この依存は不要です。
