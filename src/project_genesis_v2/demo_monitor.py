@@ -50,8 +50,6 @@ def replay_updates(run, bars_per_update):
 
 
 def _publish(directory, interval, **snapshot):
-    destination = directory / SNAPSHOT
-    temporary = directory / f".{SNAPSHOT}.tmp"
     content = {
         "format_version": 1,
         "source_kind": "artificial_test_replay",
@@ -59,6 +57,12 @@ def _publish(directory, interval, **snapshot):
         "interval": interval,
         **snapshot,
     }
+    write_snapshot(directory / SNAPSHOT, content)
+
+
+def write_snapshot(destination, content):
+    """Replace a snapshot atomically while a dashboard is polling it."""
+    temporary = destination.with_name(f".{destination.name}.tmp")
     temporary.write_text(json.dumps(content, allow_nan=False), encoding="utf-8")
     # A concurrent file reader can briefly prevent replacement on Windows.
     for attempt in range(5):
@@ -71,7 +75,7 @@ def _publish(directory, interval, **snapshot):
             time.sleep(0.05)
 
 
-def _utc(value):
+def snapshot_utc(value):
     try:
         stamp = datetime.fromisoformat(value)
     except (ValueError, TypeError):
@@ -87,7 +91,7 @@ def read_snapshot(directory):
     require(type(snapshot.get("format_version")) is int and snapshot["format_version"] == 1
             and snapshot.get("source_kind") == "artificial_test_replay" and state in STATUSES
             and type(interval) is int and 1 <= interval <= 60, "監視データ形式")
-    snapshot["updated_at"] = _utc(snapshot.get("updated_at"))
+    snapshot["updated_at"] = snapshot_utc(snapshot.get("updated_at"))
     if state == "error":
         require(snapshot.get("error") in ("invalid_run", "interrupted", "write_error"), "監視エラー")
     if state in ("running", "complete"):
@@ -97,7 +101,7 @@ def read_snapshot(directory):
                 and (state == "complete") == (bar == total)
                 and count(snapshot.get("settled_count")) and snapshot["settled_count"] <= bar
                 and type(history) is list and 0 < len(history) <= bar, "再生進捗")
-        _utc(snapshot.get("bar_start"))
+        snapshot_utc(snapshot.get("bar_start"))
         previous = 0
         for point in history:
             require(type(point) is dict and count(point.get("bar"))
