@@ -253,6 +253,30 @@ C・データ品質で、検査JSONに `artifacts\quality-inspect.json`、バッ
 
 
 
+## スマホ向けデモ検証モニター
+
+監視画面は別のStreamlit入口です。保存済みの人工デモのテスト区間を時系列に再生し、GRUの費用控除後の累積実現損益、再生本数、決済件数、最終更新時刻（JST）、更新停止や異常を表示します。価格と損益は人工単位です。MT5口座の現在の損益や実相場での検証結果は対象外です。
+
+上記のセットアップ後、PowerShellで人工デモを生成します。
+
+```powershell
+.\.venv\Scripts\python.exe -m project_genesis_v2 --output-directory artifacts\gru-phone-source
+```
+
+別のPowerShellで、プロジェクトのルートから監視画面を起動し、http://127.0.0.1:8513 を開きます。
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run monitor.py --server.address 127.0.0.1 --server.port 8513 --server.headless true --browser.gatherUsageStats false -- --monitor-directory artifacts\phone-monitor
+```
+
+元のPowerShellで再生を開始します。既定では2秒ごとに4本ずつ進み、決済時点に到達した取引だけを累積損益に反映します。画面を開いている間は2秒ごとに監視ファイルを再読込します。
+
+```powershell
+.\.venv\Scripts\python.exe -m project_genesis_v2.demo_monitor --run-directory artifacts\gru-phone-source --output-directory artifacts\phone-monitor
+```
+
+再実行時は新しい監視出力フォルダーを指定し、画面の `--monitor-directory` も同じパスに変えます。再生が完了すると、画面には最終結果が残ります。外出先で閲覧する場合は、起動PCを稼働させ、別途用意した認証付きのアクセス経路から、この監視画面に接続します。
+
 ## MT5デモ口座の読み取り診断
 
 WindowsでMT5端末を開き、既存のデモ建玉1件を対象に、建玉・注文・約定履歴と接続状態を確認します。事前に同じPython環境へ `MetaTrader5` を導入してください。MT5なしで使う既存の検証コマンドに、この依存は不要です。
