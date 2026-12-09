@@ -9,6 +9,7 @@ import streamlit as st
 from project_genesis_v2.dashboard_data import DashboardDataError
 from project_genesis_v2.demo_monitor import read_snapshot
 from project_genesis_v2.market_monitor import load_market_snapshot
+from project_genesis_v2.position_monitor import totals
 
 JST = timezone(timedelta(hours=9))
 STATUS_TEXT = {"preparing": "準備中", "running": "再生中", "complete": "完了", "error": "停止"}
@@ -75,7 +76,7 @@ def render_market():
         st.text(snapshot["error"])
         return
     if snapshot["status"] == "complete":
-        st.info("設定した取得回数に到達しました。下は最後に取得した価格です。")
+        st.info("設定した取得回数に到達しました。下は最後の取得結果です。")
     elif datetime.now(timezone.utc) - updated > timedelta(seconds=max(30, 3 * snapshot["interval"])):
         st.warning("価格の取得処理が途絶えています。表示は最後の取得結果です。")
 
@@ -90,6 +91,35 @@ def render_market():
                  alt.Tooltip("close:Q", title="終値（円）", format=".3f")],
     ).properties(height=230)
     st.altair_chart(chart, width="stretch")
+
+
+    render_positions(snapshot)
+
+
+def render_positions(snapshot):
+    if "position_error" in snapshot:
+        st.subheader("保有ポジション")
+        st.error("保有ポジションを取得できません。")
+        return
+    book = snapshot.get("position_book")
+    if book is None:
+        return
+
+    rows = book["positions"]
+    st.subheader(f"保有ポジション {len(rows)} 件")
+    profit, volume_by_symbol = totals(rows)
+    digits = book["digits"]
+    st.metric("合計含み損益（スワップ別）", f"{profit:+,.{digits}f} {book['currency']}")
+    if not rows:
+        return
+    for symbol, sides in sorted(volume_by_symbol.items()):
+        st.text(f"{symbol} · BUY {sides['BUY']:f} ロット · SELL {sides['SELL']:f} ロット")
+    for row in rows:
+        with st.container(border=True):
+            st.text(f"{row['symbol']} · {row['side']} · {row['volume']} ロット")
+            st.text(f"チケット {row['ticket']}")
+            st.text(f"建値 {row['price_open']}  /  現在価格 {row['price_current']}")
+            st.text(f"含み損益 {row['profit']:+,.{digits}f} {book['currency']}")
 
 
 if args.market_directory is not None:

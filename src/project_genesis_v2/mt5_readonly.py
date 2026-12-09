@@ -12,7 +12,7 @@ class InspectionError(Exception):
     pass
 
 
-def confirmed_account(mt5, login, server):
+def confirmed_account_info(mt5, login, server):
     info = mt5.account_info()
     if info is None:
         raise InspectionError("account_info_failed")
@@ -20,7 +20,11 @@ def confirmed_account(mt5, login, server):
         login, server, mt5.ACCOUNT_TRADE_MODE_DEMO
     ):
         raise InspectionError("unexpected_account_or_not_demo")
-    return info.margin_mode
+    return info
+
+
+def confirmed_account(mt5, login, server):
+    return confirmed_account_info(mt5, login, server).margin_mode
 
 
 def require_connection(mt5, phase):
