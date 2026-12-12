@@ -281,6 +281,43 @@ C・データ品質で、検査JSONに `artifacts\quality-inspect.json`、バッ
 
 WindowsのMT5デモ端末が配信するUSD/JPYのM15終値を、監視画面で確認できます。取得には `MetaTrader5` を入れたPython環境と、ログイン済みのデモ端末が必要です。銘柄名は端末に表示される接尾辞も含めます（例 `USDJPY-`）。指定した口座・サーバー・デモ種別は、読取の前後で照合します。
 
+#### Windowsの初回セットアップと起動
+
+V2一式を任意のフォルダーに展開し、`monitor.py` と `Start-GenesisMonitor.ps1` が同じフォルダーにあることを確認します。64ビット版Python 3.11と、デモ口座でログイン済みのMT5端末を使用します。PowerShellで展開したフォルダーに移動し、初回だけ以下を実行します。別ドライブに移す場合も、移動先で仮想環境を作り直します。
+
+```powershell
+& {
+    py -3.11 -m venv .venv
+    if ($LASTEXITCODE -ne 0) { return }
+
+    $python = ".\.venv\Scripts\python.exe"
+    & $python -m pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cpu
+    if ($LASTEXITCODE -ne 0) { return }
+    & $python -m pip install --no-deps -e .
+    if ($LASTEXITCODE -ne 0) { return }
+    & $python -m pip install -r requirements-dashboard.txt MetaTrader5
+    if ($LASTEXITCODE -ne 0) { return }
+    & $python -c "import MetaTrader5, streamlit; print('Setup OK')"
+}
+```
+
+`Setup OK` が出たら、同じフォルダーで次を実行してデモ口座番号を入力します。以下は起動確認用の3回取得です。配布元を確認したファイルのダウンロード時のブロックを解除してから起動します。
+
+```powershell
+Unblock-File -LiteralPath .\Start-GenesisMonitor.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Start-GenesisMonitor.ps1 -Samples 3
+```
+
+スクリプトは外為ファイネストのデモサーバーと `USDJPY-` を使います。MT5端末のインストール先が既定と異なる場合は、`-TerminalPath` で `terminal64.exe` のフルパスを渡します。他のデモサーバーや銘柄は下の手動起動手順を使います。
+
+起動スクリプトは本体と同じフォルダーの `.venv` を使い、`artifacts` 配下に実行ごとの出力先を割り当てます。取得と監視画面は同じ出力先を使い、建玉も読み取ります。`-Samples` を省略すると、15秒間隔で121回（約30分）取得します。
+
+PCでは [監視画面](http://127.0.0.1:8513/) を開き、最終取得時刻が進むことを確認します。取得が正常に終わると、PowerShellに `取得終了コード 0` が出ます。8513番を前回の監視画面が使っている場合は、その起動ウィンドウで `Ctrl+C` を押してから再実行します。
+
+スマートフォンから見る場合は、起動PCを稼働させます。Tailscale Serveを使用する構成では、PCの8513番ポートを配信先に設定し、同じtailnetに接続した端末から配信URLを開きます。
+
+#### 監視画面と取得を手動で起動する
+
 監視画面を起動済みの場合はそのターミナルで Ctrl+C を押し、同じ8513番ポートに相場監視モードで起動し直します。Tailscale Serveを同じポートに向けている場合は、同じスマホURLで開けます。
 
 ```powershell
