@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -5,7 +6,8 @@ from unittest.mock import Mock
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from project_genesis_v2.market_monitor import collect_market, load_market_snapshot, read_market
+from project_genesis_v2.demo_monitor import write_snapshot
+from project_genesis_v2.market_monitor import SNAPSHOT, collect_market, load_market_snapshot, read_market
 from project_genesis_v2.mt5_readonly import InspectionError
 
 
@@ -174,3 +176,44 @@ def test_market_stops_without_retry_after_account_mismatch(demo_terminal, collec
     assert demo_terminal.initialize.call_count == 2
     demo_terminal.copy_rates_from_pos.assert_called_once()
     demo_terminal.order_send.assert_not_called()
+
+
+def test_market_screen_warns_when_stale_and_clears_after_update(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["monitor.py", "--market-directory", str(tmp_path)])
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "monitor.py"))
+    stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+    snapshot = {
+        "format_version": 1,
+        "source_kind": "mt5_demo_m15",
+        "symbol": "USDJPY-",
+        "interval": 15,
+        "status": "reading",
+        "updated_at": stale_time.isoformat(),
+        "last_bar_change": stale_time.isoformat(),
+        "bars": [{"raw_open": 1000, "close": 149.51}, {"raw_open": 1900, "close": 149.62}],
+    }
+    path = tmp_path / SNAPSHOT
+    write_snapshot(path, snapshot)
+
+    app.run()
+    assert not app.exception
+    assert [message.value for message in app.warning] == [
+        "価格の取得処理が途絶えています。表示は最後の取得結果です。",
+    ]
+    assert app.metric[0].value == "149.620"
+    stale_caption = next(c.value for c in app.caption if c.value.startswith("最終取得処理 "))
+
+    fresh_time = datetime.now(timezone.utc).isoformat()
+    snapshot.update(
+        updated_at=fresh_time,
+        last_bar_change=fresh_time,
+        bars=[snapshot["bars"][-1], {"raw_open": 2800, "close": 149.70}],
+    )
+    write_snapshot(path, snapshot)
+
+    app.run()
+    assert not app.exception
+    assert not app.warning
+    assert app.metric[0].value == "149.700"
+    fresh_caption = next(c.value for c in app.caption if c.value.startswith("最終取得処理 "))
+    assert fresh_caption != stale_caption
